@@ -1,16 +1,25 @@
 import React, { useState } from 'react';
-import { Asset, Liability, Investment, Reminder } from '../types';
+import { Asset, Liability, Investment, Reminder, AutoSyncDraft } from '../types';
 import { motion } from 'motion/react';
-import { TrendingUp, TrendingDown, Clock, Check, Square } from 'lucide-react';
+import { TrendingUp, TrendingDown, Clock, Check, Square, Sparkles, ArrowRight } from 'lucide-react';
 
 interface DashboardProps {
   assets: Asset[];
   liabilities: Liability[];
   investments: Investment[];
   reminders: Reminder[];
+  autoSyncDraft?: AutoSyncDraft | null;
+  onReviewAutoSyncDraft?: () => void;
 }
 
-export const Dashboard: React.FC<DashboardProps> = ({ assets, liabilities, investments, reminders }) => {
+export const Dashboard: React.FC<DashboardProps> = ({
+  assets,
+  liabilities,
+  investments,
+  reminders,
+  autoSyncDraft,
+  onReviewAutoSyncDraft,
+}) => {
   const [includeCSC, setIncludeCSC] = useState(true);
 
   // Helper to filter for the latest entries
@@ -124,6 +133,34 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, liabilities, inves
           </button>
         </div>
       </div>
+
+      {/* Monthly Auto-Sync Statement Banner */}
+      {autoSyncDraft && autoSyncDraft.status === 'pending_review' && onReviewAutoSyncDraft && (
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-wabi-paper p-4 rounded-2xl border border-wabi-ink/20 shadow-sm flex items-center justify-between gap-3"
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-1.5 text-[10px] text-wabi-ink font-semibold uppercase tracking-widest">
+              <Sparkles size={12} className="text-wabi-up shrink-0" />
+              <span>{autoSyncDraft.month} 對帳單草稿已同步</span>
+            </div>
+            <p className="text-[11px] text-wabi-stone leading-relaxed">
+              已自動抓取 {autoSyncDraft.summary?.syncedCount ?? (Object.values(autoSyncDraft.items || {}) as { status?: string }[]).filter(i => i.status === 'synced').length} 筆
+              {((autoSyncDraft.summary?.carryoverCount ?? 0) > 0) && `・待手動確認 ${autoSyncDraft.summary?.carryoverCount} 筆`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onReviewAutoSyncDraft}
+            className="shrink-0 px-3.5 py-2 rounded-full bg-wabi-ink text-wabi-bg text-[10px] font-bold tracking-wider flex items-center gap-1 hover:opacity-90 transition-opacity"
+          >
+            <span>檢視入帳</span>
+            <ArrowRight size={12} />
+          </button>
+        </motion.div>
+      )}
 
       {/* Main Net Worth Card */}
       <motion.div 

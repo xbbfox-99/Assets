@@ -10,27 +10,28 @@ export const Login: React.FC = () => {
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const handlePasscodeChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value.toUpperCase();
-    setPasscode(val);
-    
-    const allowedPasscodes = ['HAERIN', 'TEST'];
-    if (allowedPasscodes.includes(val)) {
-      setIsUnlocked(true);
-      setError(false);
-      setLoading(true);
-      try {
-        await loginWithPasscode(val);
-      } catch (err) {
-        console.error('Auth error:', err);
-        setError(true);
-        setIsUnlocked(false);
-      } finally {
-        setLoading(false);
-      }
-    } else if (val.length >= 6) {
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = passcode.trim().toUpperCase();
+    if (!val || loading) return;
+
+    setIsUnlocked(true);
+    setError(false);
+    setLoading(true);
+    try {
+      await loginWithPasscode(val);
+    } catch (err) {
+      console.error('Auth error:', err);
       setError(true);
+      setIsUnlocked(false);
+    } finally {
+      setLoading(false);
     }
+  };
+
+  const handlePasscodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setPasscode(e.target.value.toUpperCase());
+    if (error) setError(false);
   };
 
   return (
@@ -50,8 +51,9 @@ export const Login: React.FC = () => {
         <div className="space-y-8">
           <AnimatePresence mode="wait">
             {!isUnlocked ? (
-              <motion.div
+              <motion.form
                 key="locked"
+                onSubmit={handleSubmit}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -70,8 +72,15 @@ export const Login: React.FC = () => {
                     <Lock size={14} />
                   </div>
                 </div>
+                <button
+                  type="submit"
+                  disabled={loading || !passcode.trim()}
+                  className="w-full py-3 rounded-full bg-wabi-ink text-wabi-bg text-[11px] font-medium tracking-[0.25em] uppercase disabled:opacity-30 transition-opacity"
+                >
+                  解鎖金庫
+                </button>
                 {error && <p className="text-[10px] text-red-400 font-sans">密碼錯誤，請重新輸入</p>}
-              </motion.div>
+              </motion.form>
             ) : (
               <motion.div
                 key="unlocked"

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { db, OperationType, handleFirestoreError } from './firebase';
-import { collection, query, where, onSnapshot, orderBy } from 'firebase/firestore';
+import { collection, doc, query, where, onSnapshot, orderBy } from 'firebase/firestore';
 import { useAuth } from './AuthContext';
-import { Asset, Liability, Investment, Reminder } from '../types';
+import { Asset, Liability, Investment, Reminder, AutoSyncDraft } from '../types';
 
 export function useData() {
   const { user } = useAuth();
@@ -10,6 +10,7 @@ export function useData() {
   const [liabilities, setLiabilities] = useState<Liability[]>([]);
   const [investments, setInvestments] = useState<Investment[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [autoSyncDraft, setAutoSyncDraft] = useState<AutoSyncDraft | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -18,6 +19,7 @@ export function useData() {
       setLiabilities([]);
       setInvestments([]);
       setReminders([]);
+      setAutoSyncDraft(null);
       setLoading(false);
       return;
     }
@@ -28,6 +30,7 @@ export function useData() {
     const liabilityQuery = query(collection(db, `users/${user.uid}/liabilities`), orderBy('updatedAt', 'desc'));
     const investmentQuery = query(collection(db, `users/${user.uid}/investments`), orderBy('updatedAt', 'desc'));
     const reminderQuery = query(collection(db, `users/${user.uid}/reminders`));
+    const draftDocRef = doc(db, `users/${user.uid}/settings`, 'autoSyncDraft');
 
     const handleError = (err: any, path: string) => {
       console.warn(`Firestore snapshot warning on ${path}:`, err?.message || err);
@@ -61,6 +64,14 @@ export function useData() {
       setReminders(sortedReminders);
     }, (err) => handleError(err, `users/${user.uid}/reminders`));
 
+    const unsubDraft = onSnapshot(draftDocRef, (snap) => {
+      if (snap.exists()) {
+        setAutoSyncDraft(snap.data() as AutoSyncDraft);
+      } else {
+        setAutoSyncDraft(null);
+      }
+    }, (err) => handleError(err, `users/${user.uid}/settings/autoSyncDraft`));
+
     setLoading(false);
 
     return () => {
@@ -68,8 +79,9 @@ export function useData() {
       unsubLiabilities();
       unsubInvestments();
       unsubReminders();
+      unsubDraft();
     };
   }, [user]);
 
-  return { assets, liabilities, investments, reminders, loading };
+  return { assets, liabilities, investments, reminders, autoSyncDraft, loading };
 }

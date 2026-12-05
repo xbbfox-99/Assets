@@ -1,6 +1,13 @@
 node_modules/
+dist/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+!sync/.env.example
+sync/.venv/
+sync/downloads/
+sync/output/
+sync/state.json
+sync/__pycache__/

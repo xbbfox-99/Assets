@@ -5,7 +5,7 @@ import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
 import { useAuth } from '../lib/AuthContext';
 import { collection, addDoc, doc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
 import { INSTITUTIONS, ProjectItem, DEFAULT_ASSETS, DEFAULT_LIABILITIES, DEFAULT_INVESTMENTS } from '../constants';
-import { Asset, Liability, Investment } from '../types';
+import { Asset, Liability, Investment, AutoSyncDraft, AutoSyncDraftItem } from '../types';
 import { getExchangeRate } from '../lib/exchangeRate';
 import { getEffectiveSymbol } from '../lib/stockHelper';
 import { useToast } from '../lib/ToastContext';
@@ -14,6 +14,7 @@ interface BatchEntryProps {
   onClose: () => void;
   initialItems?: (Asset | Liability | Investment)[];
   isClone?: boolean;
+  autoSyncDraft?: AutoSyncDraft | null;
 }
 
 // Internal component for Draggable items with restricted handle
@@ -29,6 +30,7 @@ const BankItem: React.FC<{
   marketPrices: Record<string, number>;
   confirmingDelete: { instIdx: number, itemId: string } | null;
   fetchingRates: Record<string, boolean>;
+  draftMeta?: AutoSyncDraftItem;
   handleAmountChange: (id: string, value: string) => void;
   handleCurrencyChange: (id: string, value: string) => void;
   handleExchangeRateChange: (id: string, value: string) => void;
@@ -54,7 +56,8 @@ const BankItem: React.FC<{
   onMove,
   calculatePL,
   handleExchangeRateChange,
-  fetchingRates
+  fetchingRates,
+  draftMeta
 }) => {
   const pl = item.type === 'investment' ? calculatePL(item) : null;
   const currentCurrency = currencies[item.id] || item.currency || 'TWD';
@@ -104,7 +107,24 @@ const BankItem: React.FC<{
             )}
           </button>
           <div className="min-w-0 space-y-1">
-            <p className="text-sm font-semibold text-wabi-ink truncate max-w-[160px] sm:max-w-[200px]">{item.name}</p>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-sm font-semibold text-wabi-ink truncate max-w-[160px] sm:max-w-[200px]">{item.name}</p>
+              {draftMeta && (
+                <span
+                  title={draftMeta.source}
+                  className={`px-1.5 py-0.5 text-[8px] font-semibold rounded-full border ${
+                    draftMeta.status === 'synced'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                  }`}
+                >
+                  {draftMeta.status === 'synced' ? '已自動同步' : '沿用上期・待確認'}
+                </span>
+              )}
+            </div>
+            {draftMeta?.source && (
+              <p className="text-[9px] text-wabi-stone/80 truncate max-w-[210px]">{draftMeta.source}</p>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-1.5 py-0.5 text-[8px] font-mono font-medium tracking-wide bg-wabi-accent/60 text-wabi-stone rounded border border-wabi-accent/20 uppercase">
                 {(item.type === 'investment' ? (item.symbol || getEffectiveSymbol(item) || '股票') : item.symbol) || (
@@ -241,13 +261,14 @@ const BankItem: React.FC<{
   );
 };
 
-export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, isClone }) => {
+export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, isClone, autoSyncDraft }) => {
   const { user } = useAuth();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(autoSyncDraft?.targetDate || new Date().toISOString().split('T')[0]);
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [hasLoadedTemplates, setHasLoadedTemplates] = useState(false);
+  const [draftMetaByItemId, setDraftMetaByItemId] = useState<Record<string, AutoSyncDraftItem>>({});
   
   const isEditing = !!initialItems;
   
@@ -486,6 +507,64 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
         setCurrencies(newCurrencies);
         setExchangeRates(newExRates);
         setInvestmentData(newInvest);
+      } else if (autoSyncDraft && autoSyncDraft.items) {
+        const newAmounts: Record<string, string> = {};
+        const newCurrencies: Record<string, string> = {};
+        const newExRates: Record<string, string> = {};
+        const newInvest: Record<string, { shares: string; price: string; cost?: string }> = {};
+        const newDraftMeta: Record<string, AutoSyncDraftItem> = {};
+
+        if (autoSyncDraft.targetDate) {
+          setDate(autoSyncDraft.targetDate);
+        }
+
+        const draftByName = new Map<string, AutoSyncDraftItem>();
+        (Object.values(autoSyncDraft.items) as AutoSyncDraftItem[]).forEach((entry) => {
+          if (entry?.name) {
+            draftByName.set(entry.name.trim(), entry);
+            draftByName.set(entry.name.trim().toUpperCase(), entry);
+          }
+        });
+
+        baseInstitutions.forEach((inst) => {
+          inst.items.forEach((item: ProjectItem) => {
+            const effSymbol = item.type === 'investment' ? getEffectiveSymbol(item).toUpperCase() : '';
+            const matched =
+              draftByName.get(item.name.trim()) ||
+              (item.symbol ? draftByName.get(item.symbol.trim().toUpperCase()) : undefined) ||
+              (effSymbol ? draftByName.get(effSymbol) : undefined);
+            const curr = matched?.currency || item.currency || (item.category === 'foreign' ? 'USD' : 'TWD');
+            newCurrencies[item.id] = curr;
+            newExRates[item.id] = matched?.exchangeRate != null
+              ? String(matched.exchangeRate)
+              : ((item as any).exchangeRate?.toString() || '1');
+
+            if (matched) {
+              newDraftMeta[item.id] = matched;
+              if (item.type === 'investment') {
+                newInvest[item.id] = {
+                  shares: matched.shares != null ? String(matched.shares) : '',
+                  price: matched.marketPrice != null ? String(matched.marketPrice) : '',
+                  cost: matched.avgCost != null ? String(matched.avgCost) : '',
+                };
+              } else {
+                newAmounts[item.id] = matched.amount != null ? String(matched.amount) : '';
+              }
+            } else {
+              newAmounts[item.id] = '';
+              if (item.type === 'investment') {
+                newInvest[item.id] = { shares: '', price: '', cost: '' };
+              }
+            }
+          });
+        });
+
+        setInstitutions(baseInstitutions);
+        setAmounts(newAmounts);
+        setCurrencies(newCurrencies);
+        setExchangeRates(newExRates);
+        setInvestmentData(newInvest);
+        setDraftMetaByItemId(newDraftMeta);
       } else {
         setInstitutions(baseInstitutions);
       }
@@ -494,7 +573,7 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
     };
 
     fetchTemplatesAndInitial();
-  }, [initialItems, user]);
+  }, [initialItems, autoSyncDraft, user]);
 
   // Sync state initialization
   useEffect(() => {
@@ -942,6 +1021,20 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
       });
 
       await Promise.all(savePromises);
+
+      if (autoSyncDraft) {
+        try {
+          await setDoc(
+            doc(db, `users/${user.uid}/settings`, 'autoSyncDraft'),
+            { ...autoSyncDraft, status: 'applied', appliedAt: new Date().toISOString() },
+            { merge: true }
+          );
+        } catch (draftErr) {
+          console.warn('Could not mark autoSyncDraft as applied:', draftErr);
+        }
+        toast.success('已完成本月對帳單入帳', `${autoSyncDraft.month} 資產快照已同步至雲端。`);
+      }
+
       onClose();
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'batch_entry');
@@ -978,7 +1071,11 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
         <div className="flex items-center justify-between mb-4">
           <div className="space-y-0.5">
             <p className="text-[9px] text-wabi-stone tracking-[0.3em] uppercase">Step {currentInstIndex + 1} of {institutions.length}</p>
-            <h2 className="text-xl font-serif text-wabi-ink">{isClone ? '從紀錄複製並新增' : (isEditing ? '編輯歷史紀錄' : '本期資料填報')}</h2>
+            <h2 className="text-xl font-serif text-wabi-ink">
+              {autoSyncDraft
+                ? `${autoSyncDraft.month} 對帳單草稿檢視`
+                : (isClone ? '從紀錄複製並新增' : (isEditing ? '編輯歷史紀錄' : '本期資料填報'))}
+            </h2>
           </div>
           <div className="flex items-center gap-2">
             <button onClick={onClose} className="w-9 h-9 rounded-full flex items-center justify-center text-wabi-stone hover:bg-wabi-accent/20 transition-colors border border-transparent hover:border-wabi-accent/40">
@@ -1152,6 +1249,7 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
                                 onMove={(idx, dir) => moveItemInInst(instIdx, idx, dir)}
                                 calculatePL={calculatePL}
                                 fetchingRates={fetchingRates}
+                                draftMeta={draftMetaByItemId[item.id]}
                               />
                             ))}
                           </div>

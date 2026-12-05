@@ -75,29 +75,35 @@ async function testConnection() {
 }
 testConnection();
 
-// Bridge: User passcode to a persistent hidden account for sync
-const getEmailForPasscode = (passcode: string) => {
-  if (passcode.toUpperCase() === 'HAERIN') return 'user@wabibalance.local';
-  return `${passcode.toLowerCase()}@wabibalance.local`;
-};
+// Bridge: Authenticate against existing Firebase Auth account without hardcoding secrets in public source.
 const getPasswordForPasscode = (passcode: string) => passcode.length >= 6 ? passcode : passcode.padEnd(6, '0');
 
 export const loginWithPasscode = async (passcode: string) => {
-  const normalizedPasscode = passcode.toUpperCase();
-  const email = getEmailForPasscode(normalizedPasscode);
+  const normalizedPasscode = passcode.trim().toUpperCase();
+  if (!normalizedPasscode) {
+    throw new Error('Passcode cannot be empty');
+  }
   const password = getPasswordForPasscode(normalizedPasscode);
-  try {
-    return await signInWithEmailAndPassword(auth, email, password);
-  } catch (err: any) {
-    // If account doesn't exist yet, create it with this password
-    if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
-      try {
-        return await createUserWithEmailAndPassword(auth, email, password);
-      } catch (createErr) {
-        throw createErr;
+
+  // Demo account
+  if (normalizedPasscode === 'TEST') {
+    const demoEmail = 'test@wabibalance.local';
+    try {
+      return await signInWithEmailAndPassword(auth, demoEmail, password);
+    } catch (err: any) {
+      if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
+        return await createUserWithEmailAndPassword(auth, demoEmail, password);
       }
+      throw err;
     }
-    throw err;
+  }
+
+  // Try primary owner account first (validated server-side by Firebase Auth)
+  try {
+    return await signInWithEmailAndPassword(auth, 'user@wabibalance.local', password);
+  } catch {
+    // Fallback to passcode-derived account email if a custom account exists
+    return await signInWithEmailAndPassword(auth, `${normalizedPasscode.toLowerCase()}@wabibalance.local`, password);
   }
 };
 
