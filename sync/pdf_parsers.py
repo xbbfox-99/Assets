@@ -326,7 +326,10 @@ def parse_credit_card_bill(text: str, item_name: str, bank: str, label: str, dat
     val, raw = _search_amount(
         text,
         [
-            rf"=?\s*(?:本期累計應繳金額|本期應繳總金額|應繳總金額|本期應繳金額|新臺幣應繳總金額|台幣應繳總金額)\s*[:：]?\s*(?:NT\$|TWD|\$)?\s*{_NUM_RE}",
+            rf"=?\s*本期累計應繳金額\s*[:：]?\s*(?:NT\$|TWD|\$)?\s*{_NUM_RE}",
+            rf"(?<!上期)本期應繳總金額\s*[:：]?\s*(?:NT\$|TWD|\$)?\s*{_NUM_RE}",
+            rf"(?<!上期)本期應繳金額(?:合計)?\s*[:：]?\s*(?:NT\$|TWD|\$)?\s*{_NUM_RE}",
+            rf"(?<!上期)(?:新臺幣|台幣)?應繳總金額\s*[:：]?\s*(?:NT\$|TWD|\$)?\s*{_NUM_RE}",
         ],
     )
     if val is None:
