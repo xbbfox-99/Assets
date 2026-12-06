@@ -1,4 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
+import { doc, setDoc } from 'firebase/firestore';
+import { db } from './firebase';
 import { ProjectItem } from '../constants';
 
 export interface ScreenshotExtractedItem {
@@ -36,6 +38,20 @@ export function saveGeminiApiKey(key: string): void {
   } catch {
     // ignore
   }
+}
+
+export async function saveGeminiApiKeyEverywhere(uid: string | undefined, key: string): Promise<void> {
+  const trimmed = key.trim();
+  saveGeminiApiKey(trimmed);
+  if (!uid) return;
+  await setDoc(
+    doc(db, `users/${uid}/settings`, 'preferences'),
+    {
+      geminiApiKey: trimmed,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
 }
 
 function fileToBase64(file: File): Promise<{ mimeType: string; data: string }> {
@@ -112,19 +128,38 @@ ${JSON.stringify(catalog, null, 2)}
   ]
 }`;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash',
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: prompt }, ...imageParts],
-      },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-      temperature: 0.1,
-    },
-  });
+  const candidateModels = ['gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'];
+  let response: any = null;
+  let lastErr: any = null;
+  for (const model of candidateModels) {
+    try {
+      response = await ai.models.generateContent({
+        model,
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: prompt }, ...imageParts],
+          },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      });
+      break;
+    } catch (err: any) {
+      lastErr = err;
+      // Only retry with fallback model on 404/model-unavailable errors
+      const msg = String(err?.message || '');
+      if (err?.status === 404 || msg.includes('404') || msg.includes('no longer available')) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!response) {
+    throw lastErr || new Error('Gemini 模型呼叫失敗');
+  }
 
   const text = (response.text || '').trim();
   if (!text) return [];

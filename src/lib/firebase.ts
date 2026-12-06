@@ -3,6 +3,9 @@ import {
   getAuth, 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
   onAuthStateChanged, 
   User 
 } from 'firebase/auth';
@@ -105,6 +108,30 @@ export const loginWithPasscode = async (passcode: string) => {
     // Fallback to passcode-derived account email if a custom account exists
     return await signInWithEmailAndPassword(auth, `${normalizedPasscode.toLowerCase()}@wabibalance.local`, password);
   }
+};
+
+export const changePasscode = async (currentPasscode: string, newPasscode: string) => {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('請先登入帳戶');
+  }
+  const normalizedCurrent = currentPasscode.trim().toUpperCase();
+  const normalizedNew = newPasscode.trim().toUpperCase();
+  if (!normalizedCurrent) {
+    throw new Error('請輸入目前的登入密碼');
+  }
+  if (normalizedNew.length < 8) {
+    throw new Error('新密碼請至少輸入 8 個字元（英文或數字）');
+  }
+  if (normalizedNew === normalizedCurrent) {
+    throw new Error('新密碼不能與目前密碼相同');
+  }
+  const currentPassword = getPasswordForPasscode(normalizedCurrent);
+  const newPassword = getPasswordForPasscode(normalizedNew);
+
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
 };
 
 export const logout = () => auth.signOut();

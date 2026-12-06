@@ -8,7 +8,7 @@ import { INSTITUTIONS, ProjectItem, DEFAULT_ASSETS, DEFAULT_LIABILITIES, DEFAULT
 import { Asset, Liability, Investment, AutoSyncDraft, AutoSyncDraftItem } from '../types';
 import { getExchangeRate } from '../lib/exchangeRate';
 import { getEffectiveSymbol } from '../lib/stockHelper';
-import { getSavedGeminiApiKey, saveGeminiApiKey, parseScreenshotsWithGemini } from '../lib/screenshotParser';
+import { getSavedGeminiApiKey, saveGeminiApiKeyEverywhere, parseScreenshotsWithGemini } from '../lib/screenshotParser';
 import { useToast } from '../lib/ToastContext';
 
 interface BatchEntryProps {
@@ -839,12 +839,17 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
     screenshotInputRef.current?.click();
   };
 
-  const handleSaveApiKeyAndPick = () => {
+  const handleSaveApiKeyAndPick = async () => {
     if (!apiKeyInput.trim()) return;
-    saveGeminiApiKey(apiKeyInput.trim());
-    setShowApiKeyModal(false);
-    toast.success('已儲存 Gemini API Key', '僅存於本機瀏覽器，馬上可選擇截圖辨識！');
-    setTimeout(() => screenshotInputRef.current?.click(), 150);
+    try {
+      await saveGeminiApiKeyEverywhere(user?.uid, apiKeyInput.trim());
+      setShowApiKeyModal(false);
+      toast.success('已儲存並雲端同步金鑰', '手機與電腦之後都不用再重貼，馬上可選取截圖辨識！');
+      setTimeout(() => screenshotInputRef.current?.click(), 150);
+    } catch (err) {
+      console.error(err);
+      toast.error('儲存金鑰失敗', '請稍後再試');
+    }
   };
 
   const handleScreenshotFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {

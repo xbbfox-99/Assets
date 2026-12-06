@@ -14,9 +14,9 @@ import { BatchEntry } from './components/BatchEntry';
 import { AssetAnalysis } from './components/AssetAnalysis';
 import { Login } from './components/Login';
 import { AnimatePresence } from 'motion/react';
-import { User as UserIcon, Download, Eye, EyeOff, KeyRound } from 'lucide-react';
-import { getSavedGeminiApiKey, saveGeminiApiKey } from './lib/screenshotParser';
-import { db, logout } from './lib/firebase';
+import { User as UserIcon, Download, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
+import { getSavedGeminiApiKey, saveGeminiApiKeyEverywhere } from './lib/screenshotParser';
+import { db, logout, changePasscode } from './lib/firebase';
 import { doc, deleteDoc } from 'firebase/firestore';
 
 import { BatchHistoryList } from './components/BatchHistoryList';
@@ -28,7 +28,7 @@ import { seedDemoData } from './lib/seed';
 function AppContent() {
   const { user } = useAuth();
   const { toast, confirm } = useToast();
-  const { assets, liabilities, investments, reminders, autoSyncDraft, loading } = useData();
+  const { assets, liabilities, investments, reminders, autoSyncDraft, cloudGeminiKey, loading } = useData();
   const [activeTab, setActiveTab] = useState('dashboard');
   const [showAdd, setShowAdd] = useState(false);
   const [editingItems, setEditingItems] = useState<(Asset | Liability | Investment)[] | null>(null);
@@ -39,6 +39,14 @@ function AppContent() {
   const [isSeeding, setIsSeeding] = useState(false);
   const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() => Boolean(getSavedGeminiApiKey()));
+  const [currentPasscode, setCurrentPasscode] = useState('');
+  const [newPasscode, setNewPasscode] = useState('');
+  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [isUpdatingPasscode, setIsUpdatingPasscode] = useState(false);
+
+  useEffect(() => {
+    setHasGeminiKey(Boolean(cloudGeminiKey || getSavedGeminiApiKey()));
+  }, [cloudGeminiKey]);
   const [hideBalances, setHideBalances] = useState<boolean>(() => {
     try {
       return localStorage.getItem('wabi_hide_balances') === 'true';
@@ -401,7 +409,7 @@ function AppContent() {
                 </div>
               </div>
 
-              {/* Gemini Vision API Key Card (Local-Only) */}
+              {/* Gemini Vision API Key Card (Cloud-Synced) */}
               <div className="bg-wabi-paper p-5 rounded-2xl border border-wabi-accent/30 space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
@@ -417,24 +425,24 @@ function AppContent() {
                   </span>
                 </div>
                 <p className="text-[11px] text-wabi-stone leading-relaxed">
-                  僅存在本機瀏覽器，用於「📷 截圖填入」自動辨識集保 e手掌握與網銀餘額。
+                  存於您的私人雲端帳戶設定中（僅登入本人帳號可讀取），所有手機與電腦都會自動同步，只需貼上一次即可使用「📷 截圖填入」。
                 </p>
                 <div className="flex gap-2">
                   <input
                     type="password"
-                    placeholder={hasGeminiKey ? '輸入新金鑰覆蓋（或留空清除）' : '貼上免費 Gemini API Key (AIzaSy...)'}
+                    placeholder={hasGeminiKey ? '輸入新金鑰覆蓋（或留空清除）' : '貼上免費 Gemini API Key'}
                     value={geminiKeyDraft}
                     onChange={(e) => setGeminiKeyDraft(e.target.value)}
                     className="flex-1 bg-wabi-bg px-3 py-2 rounded-xl text-xs text-wabi-ink border border-wabi-accent/30 outline-none font-mono"
                   />
                   <button
                     type="button"
-                    onClick={() => {
-                      saveGeminiApiKey(geminiKeyDraft);
+                    onClick={async () => {
+                      await saveGeminiApiKeyEverywhere(user.uid, geminiKeyDraft);
                       const nowHas = Boolean(getSavedGeminiApiKey());
                       setHasGeminiKey(nowHas);
                       setGeminiKeyDraft('');
-                      toast.success(nowHas ? '已更新本機 Gemini 金鑰' : '已清除本機 Gemini 金鑰');
+                      toast.success(nowHas ? '已雲端同步 Gemini 金鑰（跨裝置通用）' : '已清除 Gemini 金鑰');
                     }}
                     className="px-3.5 py-2 rounded-xl bg-wabi-ink text-wabi-bg text-[11px] font-medium flex items-center gap-1 shrink-0"
                   >
@@ -443,6 +451,75 @@ function AppContent() {
                   </button>
                 </div>
               </div>
+
+              {/* Change Login Passcode Card */}
+              {!isTestUser && (
+                <div className="bg-wabi-paper p-5 rounded-2xl border border-wabi-accent/30 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-[10px] text-wabi-stone uppercase tracking-[0.2em]">Account Security</p>
+                      <p className="text-sm font-serif text-wabi-ink mt-0.5">更換登入密碼</p>
+                    </div>
+                    <ShieldCheck size={16} className="text-wabi-stone" />
+                  </div>
+                  <p className="text-[11px] text-wabi-stone leading-relaxed">
+                    建議更換為 8 碼以上的英數字組合（不分大小寫），更換後所有既有資產紀錄都會完整保留。
+                  </p>
+                  <div className="space-y-2">
+                    <input
+                      type="password"
+                      placeholder="目前的登入密碼"
+                      value={currentPasscode}
+                      onChange={(e) => setCurrentPasscode(e.target.value)}
+                      className="w-full bg-wabi-bg px-3 py-2 rounded-xl text-xs text-wabi-ink border border-wabi-accent/30 outline-none font-mono"
+                    />
+                    <input
+                      type="password"
+                      placeholder="新密碼（至少 8 碼英數字）"
+                      value={newPasscode}
+                      onChange={(e) => setNewPasscode(e.target.value)}
+                      className="w-full bg-wabi-bg px-3 py-2 rounded-xl text-xs text-wabi-ink border border-wabi-accent/30 outline-none font-mono"
+                    />
+                    <input
+                      type="password"
+                      placeholder="再次輸入新密碼確認"
+                      value={confirmPasscode}
+                      onChange={(e) => setConfirmPasscode(e.target.value)}
+                      className="w-full bg-wabi-bg px-3 py-2 rounded-xl text-xs text-wabi-ink border border-wabi-accent/30 outline-none font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={isUpdatingPasscode || !currentPasscode.trim() || !newPasscode.trim()}
+                      onClick={async () => {
+                        if (newPasscode.trim().toUpperCase() !== confirmPasscode.trim().toUpperCase()) {
+                          toast.warning('兩次輸入的新密碼不一致');
+                          return;
+                        }
+                        setIsUpdatingPasscode(true);
+                        try {
+                          await changePasscode(currentPasscode, newPasscode);
+                          setCurrentPasscode('');
+                          setNewPasscode('');
+                          setConfirmPasscode('');
+                          toast.success('登入密碼已更新', '下次登入與每月自動同步請使用新密碼。');
+                        } catch (err: any) {
+                          const code = err?.code || '';
+                          if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+                            toast.error('目前密碼不正確', '請確認您輸入的舊密碼是否正確。');
+                          } else {
+                            toast.error('更換密碼失敗', err?.message || '請稍後再試');
+                          }
+                        } finally {
+                          setIsUpdatingPasscode(false);
+                        }
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-wabi-ink text-wabi-bg text-[11px] font-medium tracking-widest disabled:opacity-40 transition-opacity"
+                    >
+                      {isUpdatingPasscode ? '更新中...' : '確認更換密碼'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {isTestUser && (
                 <button 
