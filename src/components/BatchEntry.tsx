@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence, Reorder, useDragControls } from 'motion/react';
-import { X, Save, Calculator, Landmark, Plus, ChevronUp, ChevronDown, RefreshCw, TrendingUp, TrendingDown, Trash2, GripVertical, Copy } from 'lucide-react';
+import { X, Save, Calculator, Landmark, Plus, ChevronUp, ChevronDown, RefreshCw, TrendingUp, TrendingDown, Trash2, GripVertical, Copy, Camera, List, Layers, KeyRound } from 'lucide-react';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
 import { useAuth } from '../lib/AuthContext';
 import { collection, addDoc, doc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
@@ -8,6 +8,7 @@ import { INSTITUTIONS, ProjectItem, DEFAULT_ASSETS, DEFAULT_LIABILITIES, DEFAULT
 import { Asset, Liability, Investment, AutoSyncDraft, AutoSyncDraftItem } from '../types';
 import { getExchangeRate } from '../lib/exchangeRate';
 import { getEffectiveSymbol } from '../lib/stockHelper';
+import { getSavedGeminiApiKey, saveGeminiApiKey, parseScreenshotsWithGemini } from '../lib/screenshotParser';
 import { useToast } from '../lib/ToastContext';
 
 interface BatchEntryProps {
@@ -32,6 +33,7 @@ const BankItem: React.FC<{
   confirmingDelete: { instIdx: number, itemId: string } | null;
   fetchingRates: Record<string, boolean>;
   draftMeta?: AutoSyncDraftItem;
+  screenshotNote?: string;
   handleAmountChange: (id: string, value: string) => void;
   handleCurrencyChange: (id: string, value: string) => void;
   handleExchangeRateChange: (id: string, value: string) => void;
@@ -58,7 +60,8 @@ const BankItem: React.FC<{
   calculatePL,
   handleExchangeRateChange,
   fetchingRates,
-  draftMeta
+  draftMeta,
+  screenshotNote
 }) => {
   const pl = item.type === 'investment' ? calculatePL(item) : null;
   const currentCurrency = currencies[item.id] || item.currency || 'TWD';
@@ -110,7 +113,15 @@ const BankItem: React.FC<{
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <p className="text-sm font-semibold text-wabi-ink truncate max-w-[160px] sm:max-w-[200px]">{item.name}</p>
-              {draftMeta && (
+              {screenshotNote && (
+                <span
+                  title={screenshotNote}
+                  className="px-1.5 py-0.5 text-[8px] font-semibold rounded-full border bg-indigo-50 text-indigo-700 border-indigo-200"
+                >
+                  📷 截圖辨識
+                </span>
+              )}
+              {draftMeta && !screenshotNote && (
                 <span
                   title={draftMeta.source}
                   className={`px-1.5 py-0.5 text-[8px] font-semibold rounded-full border ${
@@ -123,8 +134,8 @@ const BankItem: React.FC<{
                 </span>
               )}
             </div>
-            {draftMeta?.source && (
-              <p className="text-[9px] text-wabi-stone/80 truncate max-w-[210px]">{draftMeta.source}</p>
+            {(screenshotNote || draftMeta?.source) && (
+              <p className="text-[9px] text-wabi-stone/80 truncate max-w-[210px]">{screenshotNote || draftMeta?.source}</p>
             )}
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-1.5 py-0.5 text-[8px] font-mono font-medium tracking-wide bg-wabi-accent/60 text-wabi-stone rounded border border-wabi-accent/20 uppercase">
@@ -281,9 +292,16 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
   const [marketPrices, setMarketPrices] = useState<Record<string, number>>({});
   const [fetchingRates, setFetchingRates] = useState<Record<string, boolean>>({});
   const [isFetching, setIsFetching] = useState(false);
+  const [isParsingScreenshot, setIsParsingScreenshot] = useState(false);
+  const [screenshotNotes, setScreenshotNotes] = useState<Record<string, string>>({});
+  const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [viewMode, setViewMode] = useState<'paged' | 'quick'>('quick');
+  const [onlyPendingFilter, setOnlyPendingFilter] = useState(false);
   const [currentInstIndex, setCurrentInstIndex] = useState(0);
   const [swipeDirection, setSwipeDirection] = useState(0);
   const tabsRef = React.useRef<HTMLDivElement>(null);
+  const screenshotInputRef = React.useRef<HTMLInputElement>(null);
 
   // Auto-scroll active tab into view
   useEffect(() => {
@@ -636,7 +654,8 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
       const symbols = Array.from(new Set(queryList.filter(Boolean))).join(',');
 
       let data: any[] = [];
-      let usedStaticFallback = false;
+      let staticPricesDate = '';
+      let usedStaticFeed = false;
       try {
         const response = await fetch(`/api/prices?symbols=${encodeURIComponent(symbols)}`);
         if (!response.ok) {
@@ -648,20 +667,80 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
         }
         data = await response.json();
       } catch {
-        // Static GitHub Pages fallback: fetch crypto prices directly from Binance & refresh FX rates
-        usedStaticFallback = true;
-        try {
-          const btcRes = await fetch('https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT');
-          if (btcRes.ok) {
-            const btcJson = await btcRes.json();
-            if (btcJson?.price) {
-              data.push({ Code: 'BTC', ClosingPrice: btcJson.price });
-              data.push({ Code: '比特幣', ClosingPrice: btcJson.price });
+        // GitHub Pages static mode: load full TWSE + TPEx + US + Crypto market feed (6,300+ symbols)
+        usedStaticFeed = true;
+        const feedUrls = [
+          `https://raw.githubusercontent.com/xbbfox-99/Assets/prices-data/prices.json?t=${Date.now()}`,
+          `./prices.json?t=${Date.now()}`,
+        ];
+        let feedPayload: { updatedAt?: string; prices?: Record<string, number>; names?: Record<string, string>; fx?: Record<string, number> } | null = null;
+        for (const url of feedUrls) {
+          try {
+            const res = await fetch(url);
+            if (res.ok) {
+              const json = await res.json();
+              if (json && json.prices) {
+                feedPayload = json;
+                break;
+              }
+            }
+          } catch {
+            // try next feed URL
+          }
+        }
+        if (feedPayload?.prices) {
+          if (feedPayload.updatedAt) {
+            const d = new Date(feedPayload.updatedAt);
+            if (!Number.isNaN(d.getTime())) {
+              staticPricesDate = d.toLocaleDateString('zh-TW', { month: '2-digit', day: '2-digit' });
             }
           }
-        } catch {
-          // ignore
+          for (const [code, price] of Object.entries(feedPayload.prices)) {
+            data.push({ Code: code, ClosingPrice: price });
+          }
+          if (feedPayload.names) {
+            for (const [stockName, code] of Object.entries(feedPayload.names)) {
+              const p = feedPayload.prices[code];
+              if (p != null) data.push({ Code: stockName, ClosingPrice: p });
+            }
+          }
+          // Known aliases for CSC trust & ETFs
+          if (feedPayload.prices['2002']) {
+            data.push({ Code: '中鋼持股信託', ClosingPrice: feedPayload.prices['2002'] });
+            data.push({ Code: '公提金', ClosingPrice: feedPayload.prices['2002'] });
+            data.push({ Code: '中鋼工提金', ClosingPrice: feedPayload.prices['2002'] });
+          }
+          if (feedPayload.prices['009816']) {
+            data.push({ Code: '凱基台灣TOP50', ClosingPrice: feedPayload.prices['009816'] });
+          }
+          if (feedPayload.prices['VOO']) {
+            data.push({ Code: 'Vanguard S&P 500 ETF', ClosingPrice: feedPayload.prices['VOO'] });
+          }
+          if (feedPayload.prices['NOK']) {
+            data.push({ Code: '諾基亞', ClosingPrice: feedPayload.prices['NOK'] });
+          }
         }
+        // Always overlay real-time Binance BTC/ETH/SOL prices on top
+        await Promise.all(
+          [
+            { code: 'BTC', pair: 'BTCUSDT', alias: '比特幣' },
+            { code: 'ETH', pair: 'ETHUSDT', alias: '以太幣' },
+            { code: 'SOL', pair: 'SOLUSDT', alias: '' },
+          ].map(async ({ code, pair, alias }) => {
+            try {
+              const r = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${pair}`);
+              if (r.ok) {
+                const j = await r.json();
+                if (j?.price) {
+                  data.push({ Code: code, ClosingPrice: j.price });
+                  if (alias) data.push({ Code: alias, ClosingPrice: j.price });
+                }
+              }
+            } catch {
+              // ignore
+            }
+          })
+        );
       }
 
       // Also refresh all foreign currency exchange rates in parallel
@@ -721,37 +800,26 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
       setInvestmentData(newInvestData);
 
       // User feedback
-      if (usedStaticFallback) {
-        const parts: string[] = [];
-        if (updatedCount > 0) parts.push(`已更新 ${updatedCount} 筆加密貨幣市價`);
-        if (fxUpdated > 0) parts.push(`已更新 ${fxUpdated} 筆外幣匯率`);
-        if (parts.length > 0) {
-          toast.success(
-            '已更新即時匯率／幣價',
-            `${parts.join('、')}。台股與美股即時市價將於每月自動同步或本機模式更新。`
-          );
-        } else {
-          toast.warning(
-            '靜態網頁模式限制',
-            'GitHub Pages 靜態網頁無法直連台美股報價伺服器，台美股將隨每月 16 號同步自動更新市價。'
-          );
-        }
-      } else if (updatedCount > 0) {
+      if (updatedCount > 0) {
+        const dateNote = usedStaticFeed && staticPricesDate ? `（報價日期 ${staticPricesDate}）` : '';
+        const fxNote = fxUpdated > 0 ? `＋ ${fxUpdated} 筆外幣匯率` : '';
         if (unmatchedItems.length > 0) {
           toast.warning(
-            `已成功更新 ${updatedCount} 筆股票市價`,
-            `提示：部分標的查無市價（${unmatchedItems.join(', ')}），請確認代號是否填寫。`
+            `已更新 ${updatedCount} 筆市價${fxNote}${dateNote}`,
+            `部分標的暫查無報價（${unmatchedItems.join(', ')}），請確認代號是否填寫。`
           );
         } else {
           toast.success(
-            `市價同步完成`,
-            `已成功同步所有投資標的 (${updatedCount} 筆) 之最新即時市價！`
+            `市價與匯率同步完成`,
+            `已更新全部 ${updatedCount} 筆投資市價${fxNote}${dateNote}！`
           );
         }
+      } else if (fxUpdated > 0) {
+        toast.success('外幣匯率已更新', `已更新 ${fxUpdated} 筆外幣匯率，但查無對應投資標的市價。`);
       } else {
         toast.warning(
           `未能抓取到股票市價`,
-          `請確認投資標的是否填寫正確股票代號（例如：2330、0050、AAPL、009816 等）。`
+          `請確認投資標的是否填寫正確股票代號（例如：2330、0050、GOOGL、VOO 等）。`
         );
       }
     } catch (err: any) {
@@ -759,6 +827,86 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
       toast.error('市價更新異常', '伺服器連線發生暫時性問題，已保留目前數值，請稍後再試。');
     } finally {
       setIsFetching(false);
+    }
+  };
+
+  const handleScreenshotButtonClick = () => {
+    if (!getSavedGeminiApiKey()) {
+      setApiKeyInput('');
+      setShowApiKeyModal(true);
+      return;
+    }
+    screenshotInputRef.current?.click();
+  };
+
+  const handleSaveApiKeyAndPick = () => {
+    if (!apiKeyInput.trim()) return;
+    saveGeminiApiKey(apiKeyInput.trim());
+    setShowApiKeyModal(false);
+    toast.success('已儲存 Gemini API Key', '僅存於本機瀏覽器，馬上可選擇截圖辨識！');
+    setTimeout(() => screenshotInputRef.current?.click(), 150);
+  };
+
+  const handleScreenshotFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files: File[] = Array.from(fileList);
+    e.target.value = '';
+
+    setIsParsingScreenshot(true);
+    try {
+      const allItems: ProjectItem[] = institutions.flatMap((inst) => inst.items);
+      const matches = await parseScreenshotsWithGemini(files, allItems);
+      if (matches.length === 0) {
+        toast.warning('未辨識到對應項目', '截圖中未找到與您帳戶清單相符的餘額或持股數字，請確認畫面清楚顯示數字。');
+        return;
+      }
+
+      const itemById = new Map(allItems.map((i) => [i.id, i]));
+      const nextAmounts = { ...amounts };
+      const nextCurrencies = { ...currencies };
+      const nextInvest = { ...investmentData };
+      const nextNotes = { ...screenshotNotes };
+      const matchedNames: string[] = [];
+
+      for (const m of matches) {
+        const target = itemById.get(m.itemId);
+        if (!target) continue;
+        if (target.type === 'investment') {
+          const prevInv = nextInvest[target.id] || { shares: '', price: '', cost: '' };
+          nextInvest[target.id] = {
+            shares: m.shares != null ? String(m.shares) : prevInv.shares,
+            price: m.marketPrice != null ? String(m.marketPrice) : prevInv.price,
+            cost: m.avgCost != null ? String(m.avgCost) : prevInv.cost,
+          };
+        } else if (m.amount != null) {
+          nextAmounts[target.id] = String(m.amount);
+        }
+        if (m.currency) {
+          nextCurrencies[target.id] = m.currency.toUpperCase();
+        }
+        nextNotes[target.id] = m.note ? `📷 ${m.note}` : '📷 由截圖辨識自動填入';
+        matchedNames.push(target.name);
+      }
+
+      setAmounts(nextAmounts);
+      setCurrencies(nextCurrencies);
+      setInvestmentData(nextInvest);
+      setScreenshotNotes(nextNotes);
+
+      toast.success(
+        `截圖辨識完成（共填入 ${matchedNames.length} 筆）`,
+        matchedNames.join('、')
+      );
+    } catch (err: any) {
+      console.error('Screenshot parse error:', err);
+      if (err?.message === 'NO_API_KEY') {
+        setShowApiKeyModal(true);
+      } else {
+        toast.error('截圖辨識失敗', err?.message || '請確認網路或 Gemini API Key 是否正確。');
+      }
+    } finally {
+      setIsParsingScreenshot(false);
     }
   };
 
@@ -1202,40 +1350,100 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
           </div>
         </div>
 
-        <div className="flex items-end gap-2 mb-4">
+        <div className="flex items-end gap-2 mb-3">
           <div className="flex-1 space-y-0.5 min-w-0">
             <label className="text-[8px] text-wabi-stone uppercase tracking-widest block px-1">結算日期 Date</label>
             <input 
               type="date" 
               value={date}
               onChange={e => setDate(e.target.value)}
-              className="w-full bg-wabi-paper border border-wabi-accent/45 rounded-xl px-3 py-2 text-[11px] text-wabi-ink focus:outline-none shadow-sm"
+              className="w-full bg-wabi-paper border border-wabi-accent/45 rounded-xl px-2.5 py-2 text-[11px] text-wabi-ink focus:outline-none shadow-sm"
             />
           </div>
-          {!isEditing && !autoSyncDraft && latestSnapshotItems && latestSnapshotItems.length > 0 && (
-            <button
-              type="button"
-              onClick={handlePrefillFromLatest}
-              className="px-2.5 py-2 bg-wabi-paper rounded-xl text-wabi-ink border border-wabi-accent/40 flex items-center gap-1 hover:bg-wabi-accent/20 transition-colors shrink-0"
-              title="一鍵帶入上期數值"
-            >
-              <Copy size={12} />
-              <span className="text-[10px] font-bold">帶入上期</span>
-            </button>
-          )}
+          <input
+            ref={screenshotInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleScreenshotFiles}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={handleScreenshotButtonClick}
+            disabled={isParsingScreenshot}
+            className="px-2.5 py-2 bg-wabi-ink text-wabi-bg rounded-xl flex items-center gap-1 hover:opacity-90 transition-opacity disabled:opacity-50 shrink-0 shadow-sm"
+            title="上傳集保 e手掌握或網銀截圖，AI 自動填入餘額與持股"
+          >
+            <Camera size={12} className={isParsingScreenshot ? 'animate-pulse' : ''} />
+            <span className="text-[10px] font-bold">{isParsingScreenshot ? '辨識中' : '截圖填入'}</span>
+          </button>
           <button 
             type="button"
             onClick={fetchPrices}
             disabled={isFetching}
             className="px-2.5 py-2 bg-wabi-paper rounded-xl text-wabi-ink border border-wabi-accent/40 flex items-center gap-1 hover:bg-wabi-accent/20 transition-colors disabled:opacity-50 shrink-0"
-            title="更新即時市價與外幣匯率"
+            title="更新台美股即時市價與外幣匯率"
           >
             <RefreshCw size={12} className={isFetching ? 'animate-spin' : ''} />
             <span className="text-[10px] font-bold">市價/匯率</span>
           </button>
         </div>
 
-        {/* Bank Tabs Navigation */}
+        {/* View Mode Switcher + Quick Actions */}
+        <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+          <div className="inline-flex bg-wabi-paper p-0.5 rounded-full border border-wabi-accent/40">
+            <button
+              type="button"
+              onClick={() => setViewMode('quick')}
+              className={`px-3 py-1 rounded-full text-[10px] font-semibold flex items-center gap-1 transition-all ${
+                viewMode === 'quick' ? 'bg-wabi-ink text-wabi-bg shadow-sm' : 'text-wabi-stone hover:text-wabi-ink'
+              }`}
+            >
+              <List size={10} />
+              <span>單頁快填</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('paged')}
+              className={`px-3 py-1 rounded-full text-[10px] font-semibold flex items-center gap-1 transition-all ${
+                viewMode === 'paged' ? 'bg-wabi-ink text-wabi-bg shadow-sm' : 'text-wabi-stone hover:text-wabi-ink'
+              }`}
+            >
+              <Layers size={10} />
+              <span>分頁模式</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {!isEditing && !autoSyncDraft && latestSnapshotItems && latestSnapshotItems.length > 0 && (
+              <button
+                type="button"
+                onClick={handlePrefillFromLatest}
+                className="px-2.5 py-1 bg-wabi-paper rounded-full text-wabi-ink border border-wabi-accent/40 flex items-center gap-1 hover:bg-wabi-accent/20 transition-colors text-[10px] font-semibold"
+              >
+                <Copy size={10} />
+                <span>帶入上期</span>
+              </button>
+            )}
+            {viewMode === 'quick' && Object.keys(draftMetaByItemId).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setOnlyPendingFilter(!onlyPendingFilter)}
+                className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border transition-colors ${
+                  onlyPendingFilter
+                    ? 'bg-amber-100 text-amber-800 border-amber-300'
+                    : 'bg-wabi-paper text-wabi-stone border-wabi-accent/40'
+                }`}
+              >
+                {onlyPendingFilter ? '顯示全部' : '只看待確認'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Bank Tabs Navigation (only in paged mode) */}
+        {viewMode === 'paged' && (
         <div 
           ref={tabsRef} 
           className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2 -mx-2 px-2 scroll-smooth"
@@ -1271,10 +1479,82 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
             </button>
           </div>
         </div>
+        )}
       </div>
 
-      {/* Grouped Content - Paginated View */}
+      {/* Grouped Content - Single-Page Quick Mode OR Paginated View */}
       <div className="flex-1 overflow-hidden relative">
+        {viewMode === 'quick' ? (
+          <div className="absolute inset-0 overflow-y-auto px-5 py-5 space-y-5 pb-32">
+            {institutions.map((inst, instIdx) => {
+              const visibleItems = onlyPendingFilter
+                ? inst.items.filter((it: ProjectItem) => {
+                    const meta = draftMetaByItemId[it.id];
+                    return !meta || meta.status !== 'synced';
+                  })
+                : inst.items;
+              if (onlyPendingFilter && visibleItems.length === 0) return null;
+
+              return (
+                <div key={inst.id} className="space-y-2.5">
+                  <div className="flex items-center justify-between px-1">
+                    <div className="border-l-2 border-wabi-ink pl-2.5 flex items-center gap-2">
+                      <h3 className="text-sm font-serif text-wabi-ink">{inst.name}</h3>
+                      <span className="text-[9px] text-wabi-stone">{visibleItems.length} 項</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurrentInstIndex(instIdx);
+                        setViewMode('paged');
+                        handleAddItem(inst.id);
+                      }}
+                      className="text-[10px] text-wabi-stone hover:text-wabi-ink flex items-center gap-0.5 px-2 py-0.5 rounded-full border border-wabi-accent/30 bg-wabi-paper"
+                    >
+                      <Plus size={10} />
+                      <span>新增</span>
+                    </button>
+                  </div>
+                  <div className="bg-wabi-paper/60 p-3 rounded-3xl border border-wabi-accent/15 shadow-sm space-y-3">
+                    {visibleItems.map((item: ProjectItem, itemIdx: number) => (
+                      <BankItem
+                        key={item.id}
+                        item={item}
+                        instIdx={instIdx}
+                        itemIdx={itemIdx}
+                        totalItems={inst.items.length}
+                        amounts={amounts}
+                        currencies={currencies}
+                        exchangeRates={exchangeRates}
+                        investmentData={investmentData}
+                        marketPrices={marketPrices}
+                        confirmingDelete={confirmingDelete}
+                        handleAmountChange={handleAmountChange}
+                        handleCurrencyChange={handleCurrencyChange}
+                        handleExchangeRateChange={handleExchangeRateChange}
+                        handleInvestmentChange={handleInvestmentChange}
+                        handleDeleteItem={handleDeleteItem}
+                        onMove={(idx, dir) => moveItemInInst(instIdx, idx, dir)}
+                        calculatePL={calculatePL}
+                        fetchingRates={fetchingRates}
+                        draftMeta={draftMetaByItemId[item.id]}
+                        screenshotNote={screenshotNotes[item.id]}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setIsAddingBank(true)}
+              className="w-full py-3 rounded-2xl border border-dashed border-wabi-accent/50 text-xs text-wabi-stone hover:text-wabi-ink hover:bg-wabi-paper transition-colors flex items-center justify-center gap-1.5"
+            >
+              <Plus size={14} />
+              <span>新增機構 / 銀行分類</span>
+            </button>
+          </div>
+        ) : (
         <AnimatePresence initial={false} custom={swipeDirection} mode="wait">
           {institutions.length > 0 && currentInstIndex < institutions.length && (
             <motion.div 
@@ -1381,6 +1661,7 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
                                 calculatePL={calculatePL}
                                 fetchingRates={fetchingRates}
                                 draftMeta={draftMetaByItemId[item.id]}
+                                screenshotNote={screenshotNotes[item.id]}
                               />
                             ))}
                           </div>
@@ -1473,6 +1754,72 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
                   </div>
                 );
               })()}
+            </motion.div>
+          )}
+        </AnimatePresence>
+        )}
+
+        {/* Gemini API Key Setup Modal for Screenshot AI */}
+        <AnimatePresence>
+          {showApiKeyModal && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 z-50 bg-wabi-bg/95 flex items-center justify-center p-6 backdrop-blur-sm"
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.92 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.92 }}
+                className="w-full max-w-sm bg-wabi-paper rounded-[2rem] border border-wabi-accent/25 shadow-2xl p-6 space-y-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[10px] text-wabi-stone uppercase tracking-[0.2em] font-semibold">
+                    <KeyRound size={12} />
+                    <span>Gemini Vision Setup</span>
+                  </div>
+                  <h4 className="text-lg font-serif text-wabi-ink">設定免費 Gemini API Key</h4>
+                  <p className="text-[11px] text-wabi-stone leading-relaxed">
+                    截圖辨識功能使用您自己的 Gemini API Key（僅存於此裝置瀏覽器，不上傳伺服器）。可至{' '}
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-wabi-ink underline font-medium"
+                    >
+                      Google AI Studio
+                    </a>{' '}
+                    免費取得一組金鑰貼入即可。
+                  </p>
+                </div>
+                <input
+                  autoFocus
+                  type="password"
+                  placeholder="AIzaSy..."
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSaveApiKeyAndPick()}
+                  className="w-full bg-wabi-bg px-4 py-3 rounded-xl border border-wabi-accent/30 outline-none text-xs text-wabi-ink font-mono"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveApiKeyAndPick}
+                    disabled={!apiKeyInput.trim()}
+                    className="flex-1 bg-wabi-ink text-wabi-bg py-3 rounded-xl text-xs font-semibold disabled:opacity-30"
+                  >
+                    儲存並選取截圖
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKeyModal(false)}
+                    className="px-5 py-3 bg-wabi-bg text-wabi-stone rounded-xl text-xs font-semibold"
+                  >
+                    取消
+                  </button>
+                </div>
+              </motion.div>
             </motion.div>
           )}
         </AnimatePresence>
