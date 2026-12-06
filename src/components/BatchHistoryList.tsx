@@ -10,6 +10,7 @@ interface BatchHistoryListProps {
   onDeleteBatch: (items: (Asset | Liability | Investment)[]) => void;
   onEditBatch: (items: (Asset | Liability | Investment)[]) => void;
   onDuplicateBatch: (items: (Asset | Liability | Investment)[]) => void;
+  hideBalances?: boolean;
 }
 
 export const BatchHistoryList: React.FC<BatchHistoryListProps> = ({ 
@@ -18,11 +19,13 @@ export const BatchHistoryList: React.FC<BatchHistoryListProps> = ({
   type, 
   onDeleteBatch,
   onEditBatch,
-  onDuplicateBatch
+  onDuplicateBatch,
+  hideBalances = false
 }) => {
   const [confirmingTs, setConfirmingTs] = useState<number | null>(null);
 
   const formatCurrency = (amt: number) => {
+    if (hideBalances) return '•••••';
     return new Intl.NumberFormat('zh-TW', { style: 'currency', currency: 'TWD', maximumFractionDigits: 0 }).format(amt);
   };
 

@@ -27,44 +27,49 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
       </main>
 
       {/* Navigation Rail */}
-      <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-wabi-paper/80 backdrop-blur-md border-t border-wabi-accent/10 px-6 py-2.5 flex items-center justify-between z-50">
+      <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-wabi-paper/85 backdrop-blur-md border-t border-wabi-accent/15 px-5 py-2 flex items-center justify-between z-50">
         <button 
           onClick={() => setActiveTab('dashboard')}
-          className={`p-3 transition-colors ${activeTab === 'dashboard' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1 transition-colors ${activeTab === 'dashboard' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
           id="nav-dashboard"
         >
-          <LayoutDashboard size={24} strokeWidth={1.5} />
+          <LayoutDashboard size={21} strokeWidth={activeTab === 'dashboard' ? 2 : 1.5} />
+          <span className="text-[9px] font-medium tracking-wider">總覽</span>
         </button>
         <button 
           onClick={() => setActiveTab('assets')}
-          className={`p-3 transition-colors ${activeTab === 'assets' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1 transition-colors ${activeTab === 'assets' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
           id="nav-assets"
         >
-          <ReceiptText size={24} strokeWidth={1.5} />
+          <ReceiptText size={21} strokeWidth={activeTab === 'assets' ? 2 : 1.5} />
+          <span className="text-[9px] font-medium tracking-wider">歷史</span>
         </button>
         
         {/* Floating Plus Button */}
         <button 
           onClick={onPlusClick}
-          className="absolute -top-12 left-1/2 -translate-x-1/2 w-14 h-14 bg-wabi-ink text-wabi-paper rounded-full flex items-center justify-center shadow-2xl hover:scale-105 active:scale-95 transition-transform"
+          className="absolute -top-8 left-1/2 -translate-x-1/2 w-14 h-14 bg-wabi-ink text-wabi-paper rounded-full flex items-center justify-center shadow-2xl hover:scale-105 active:scale-95 transition-transform"
           id="nav-add"
+          aria-label="新增紀錄"
         >
-          <Plus size={28} strokeWidth={2} />
+          <Plus size={26} strokeWidth={2} />
         </button>
 
         <button 
           onClick={() => setActiveTab('analysis')}
-          className={`p-3 transition-colors ${activeTab === 'analysis' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1 transition-colors ${activeTab === 'analysis' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
           id="nav-analysis"
         >
-          <PieChart size={24} strokeWidth={1.5} />
+          <PieChart size={21} strokeWidth={activeTab === 'analysis' ? 2 : 1.5} />
+          <span className="text-[9px] font-medium tracking-wider">分析</span>
         </button>
         <button 
           onClick={() => setActiveTab('settings')}
-          className={`p-3 transition-colors ${activeTab === 'settings' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1 transition-colors ${activeTab === 'settings' ? 'text-wabi-ink' : 'text-wabi-stone hover:text-wabi-ink'}`}
           id="nav-settings"
         >
-          <Settings size={24} strokeWidth={1.5} />
+          <Settings size={21} strokeWidth={activeTab === 'settings' ? 2 : 1.5} />
+          <span className="text-[9px] font-medium tracking-wider">設定</span>
         </button>
       </nav>
     </div>

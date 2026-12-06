@@ -69,6 +69,120 @@ function toIsoDate(val) {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+const SYMBOL_ALIASES = {
+  '00551L': '009816',
+  '凱基台灣TOP50': '009816',
+  '中鋼持股信託': '2002',
+  '公提金': '2002',
+  '中鋼': '2002',
+  '中鴻': '2014',
+  '台達電': '2308',
+  '聯發科': '2454',
+  '元大台灣50': '0050',
+  '諾基亞': 'NOK',
+  'Vanguard S&P 500 ETF': 'VOO',
+  'GOOGLE': 'GOOGL',
+  '比特幣': 'BTC',
+};
+
+async function fetchLiveFxRates() {
+  const rates = { TWD: 1 };
+  try {
+    const resp = await fetch('https://open.er-api.com/v6/latest/TWD', { signal: AbortSignal.timeout(8000) });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.result === 'success' && data.rates) {
+        for (const curr of ['USD', 'JPY', 'EUR']) {
+          if (data.rates[curr] && data.rates[curr] > 0) {
+            rates[curr] = Number((1 / data.rates[curr]).toFixed(6));
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[WARN] Live FX fetch skipped:', err?.message || err);
+  }
+  return rates;
+}
+
+async function fetchLiveMarketPrices(items) {
+  const priceMap = {};
+  const headers = { 'User-Agent': 'Mozilla/5.0' };
+  const investItems = Object.values(items).filter((i) => i.type === 'investment');
+  if (investItems.length === 0) return priceMap;
+
+  const symbols = new Set();
+  for (const it of investItems) {
+    const raw = (it.symbol || SYMBOL_ALIASES[it.name] || it.name || '').trim().toUpperCase();
+    if (raw) symbols.add(SYMBOL_ALIASES[raw] || raw);
+  }
+
+  // 1. TWSE daily closing prices
+  try {
+    const twseRes = await fetch('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL', {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (twseRes.ok) {
+      const rows = await twseRes.json();
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          const p = parseFloat(String(r.ClosingPrice || '').replace(/,/g, ''));
+          if (!Number.isNaN(p) && p > 0 && r.Code) {
+            priceMap[String(r.Code).toUpperCase()] = p;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[WARN] TWSE price fetch skipped:', err?.message || err);
+  }
+
+  // 2. Binance BTC price
+  if (symbols.has('BTC')) {
+    try {
+      const btcRes = await fetch('https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT', {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (btcRes.ok) {
+        const btc = await btcRes.json();
+        const p = parseFloat(btc.price);
+        if (!Number.isNaN(p) && p > 0) priceMap['BTC'] = p;
+      }
+    } catch (err) {
+      console.warn('[WARN] Binance BTC fetch skipped:', err?.message || err);
+    }
+  }
+
+  // 3. Yahoo Finance for US stocks & any Taiwan symbols missing from TWSE
+  for (const sym of symbols) {
+    if (priceMap[sym] || sym === 'BTC') continue;
+    const isTwNum = /^\d{4,6}[A-Z]?$/.test(sym);
+    const candidates = isTwNum ? [`${sym}.TW`, `${sym}.TWO`] : [sym];
+    for (const cand of candidates) {
+      try {
+        const yRes = await fetch(
+          `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cand)}?interval=1d`,
+          { headers, signal: AbortSignal.timeout(5000) }
+        );
+        if (yRes.ok) {
+          const chart = await yRes.json();
+          const p = chart?.chart?.result?.[0]?.meta?.regularMarketPrice;
+          if (p != null && !Number.isNaN(Number(p)) && Number(p) > 0) {
+            priceMap[sym] = Number(p);
+            break;
+          }
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+  }
+
+  return priceMap;
+}
+
 async function main() {
   const cfg = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, 'src', 'firebase-applet-config.json'), 'utf8')
@@ -204,11 +318,35 @@ async function main() {
     }
   }
 
+  // Refresh live FX rates & market prices so mobile drafts always carry up-to-date valuations
+  const [liveFx, livePrices] = await Promise.all([
+    fetchLiveFxRates(),
+    fetchLiveMarketPrices(draftItems),
+  ]);
+  let priceUpdated = 0;
+  for (const entry of Object.values(draftItems)) {
+    const curr = (entry.currency || 'TWD').toUpperCase();
+    if (curr !== 'TWD' && liveFx[curr]) {
+      entry.exchangeRate = liveFx[curr];
+    }
+    if (entry.type === 'investment') {
+      const sym = (entry.symbol || SYMBOL_ALIASES[entry.name] || entry.name || '').trim().toUpperCase();
+      const mapped = SYMBOL_ALIASES[sym] || sym;
+      if (livePrices[mapped]) {
+        entry.marketPrice = livePrices[mapped];
+        priceUpdated++;
+      }
+    }
+  }
+  console.log(`Live market refresh: FX=${JSON.stringify(liveFx)}, updated ${priceUpdated} investment price(s)`);
+
   draft.items = draftItems;
+  draft.liveRates = liveFx;
   draft.summary = {
     ...(draft.summary || {}),
     syncedCount: Object.values(draftItems).filter((i) => i.status === 'synced').length,
     carryoverCount,
+    priceUpdatedCount: priceUpdated,
   };
 
   if (shouldCommit) {

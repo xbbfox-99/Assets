@@ -2,15 +2,16 @@ import React, { useState } from 'react';
 import { Asset, Liability, Investment } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, ComposedChart, Line, Bar, CartesianGrid } from 'recharts';
-import { TrendingUp, CheckSquare, Square, Filter, BarChart3, Activity } from 'lucide-react';
+import { TrendingUp, TrendingDown, CheckSquare, Square, Filter, BarChart3, Activity } from 'lucide-react';
 
 interface AssetAnalysisProps {
   assets: Asset[];
   liabilities: Liability[];
   investments: Investment[];
+  hideBalances?: boolean;
 }
 
-export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilities, investments }) => {
+export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilities, investments, hideBalances = false }) => {
   const [excludedKeys, setExcludedKeys] = useState<Set<string>>(new Set());
   const [showFilters, setShowFilters] = useState(false);
 
@@ -145,10 +146,61 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
   };
 
   const formatCurrency = (amt: number) => {
+    if (hideBalances) return '•••••';
     return new Intl.NumberFormat('zh-TW', { style: 'currency', currency: 'TWD', maximumFractionDigits: 0 }).format(amt);
   };
 
   const currentNetWorth = trendData.length > 0 ? trendData[trendData.length - 1].netWorth : 0;
+  const periodGrowthPct = (() => {
+    if (trendData.length < 2) return null;
+    const first = trendData[0].netWorth;
+    const last = trendData[trendData.length - 1].netWorth;
+    if (Math.abs(first) === 0) return null;
+    return ((last - first) / Math.abs(first)) * 100;
+  })();
+
+  // Latest snapshot individual holdings leaderboard (sorted by TWD market value)
+  const holdingsLeaderboard = (() => {
+    const includedInvestments = investments.filter(isIncluded);
+    if (includedInvestments.length === 0) return [];
+    const latestTs = Math.max(
+      ...includedInvestments.map((i) =>
+        i.updatedAt?.toDate ? i.updatedAt.toDate().getTime() : new Date(i.updatedAt).getTime()
+      )
+    );
+    const latestDateStr = new Date(latestTs).toISOString().slice(0, 10);
+    const latestInvs = includedInvestments.filter((i) => {
+      const d = i.updatedAt?.toDate ? i.updatedAt.toDate() : new Date(i.updatedAt);
+      return d.toISOString().slice(0, 10) === latestDateStr;
+    });
+
+    const rows = latestInvs.map((inv) => {
+      const rate = inv.exchangeRate || 1;
+      const shares = inv.shares || 0;
+      const valueTwd = shares * (inv.marketPrice || 0) * rate;
+      const costTwd = shares * (inv.avgCost || 0) * rate;
+      const profitTwd = valueTwd - costTwd;
+      const profitPct = costTwd > 0 ? (profitTwd / costTwd) * 100 : 0;
+      return {
+        id: inv.id,
+        name: inv.name,
+        symbol: inv.symbol || '',
+        currency: inv.currency || 'TWD',
+        shares,
+        avgCost: inv.avgCost || 0,
+        marketPrice: inv.marketPrice || 0,
+        valueTwd,
+        costTwd,
+        profitTwd,
+        profitPct,
+      };
+    });
+
+    const totalInvTwd = rows.reduce((s, r) => s + r.valueTwd, 0);
+    return rows
+      .map((r) => ({ ...r, weightPct: totalInvTwd > 0 ? (r.valueTwd / totalInvTwd) * 100 : 0 }))
+      .sort((a, b) => b.valueTwd - a.valueTwd);
+  })();
 
   return (
     <div className="space-y-8">
@@ -237,10 +289,16 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
                 <p className="text-[10px] text-wabi-stone uppercase tracking-widest">Asset Trend / 資產推移走勢圖</p>
                 <p className="text-xl font-serif text-wabi-ink tabular-nums">{formatCurrency(currentNetWorth)}</p>
             </div>
-            {trendData.length > 1 && (
-                <div className="flex items-center gap-1 text-wabi-up bg-wabi-up/5 px-2 py-0.5 rounded-full border border-wabi-up/10">
-                    <TrendingUp size={10} />
-                    <span className="text-[8px] font-bold uppercase tracking-widest">Growth</span>
+            {periodGrowthPct !== null && (
+                <div className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full border ${
+                  periodGrowthPct >= 0
+                    ? 'text-wabi-up bg-wabi-up/5 border-wabi-up/20'
+                    : 'text-wabi-down bg-wabi-down/5 border-wabi-down/20'
+                }`}>
+                    {periodGrowthPct >= 0 ? <TrendingUp size={10} /> : <TrendingDown size={10} />}
+                    <span className="text-[9px] font-bold tracking-wider tabular-nums">
+                      {periodGrowthPct >= 0 ? '+' : ''}{periodGrowthPct.toFixed(1)}%
+                    </span>
                 </div>
             )}
         </div>
@@ -453,6 +511,52 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
             )}
         </div>
       </motion.div>
+
+      {/* Holdings P/L Leaderboard */}
+      {holdingsLeaderboard.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-wabi-paper p-5 rounded-3xl border border-wabi-accent/10 shadow-sm space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <div className="space-y-0.5">
+              <p className="text-[10px] text-wabi-stone uppercase tracking-widest">Holdings P/L / 持股損益排行</p>
+              <p className="text-xs text-wabi-stone">依台幣市值排序（共 {holdingsLeaderboard.length} 檔）</p>
+            </div>
+            <BarChart3 size={14} className="text-wabi-stone/60" />
+          </div>
+
+          <div className="divide-y divide-wabi-bg">
+            {holdingsLeaderboard.map((h) => (
+              <div key={h.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-wabi-ink truncate">{h.name}</span>
+                    {h.symbol && (
+                      <span className="px-1.5 py-0.5 text-[8px] font-mono bg-wabi-bg text-wabi-stone rounded border border-wabi-accent/20">
+                        {h.symbol}
+                      </span>
+                    )}
+                    <span className="text-[9px] text-wabi-stone tabular-nums">{h.weightPct.toFixed(1)}%</span>
+                  </div>
+                  <p className="text-[10px] text-wabi-stone tabular-nums">
+                    {hideBalances ? '•••• 股' : `${Number(h.shares.toFixed(4)).toLocaleString()} 股`} ・ 現價 {h.currency} {h.marketPrice.toLocaleString()}
+                  </p>
+                </div>
+                <div className="text-right shrink-0 space-y-0.5">
+                  <p className="text-xs font-semibold text-wabi-ink tabular-nums">{formatCurrency(h.valueTwd)}</p>
+                  <p className={`text-[10px] font-bold tabular-nums ${h.profitTwd >= 0 ? 'text-wabi-up' : 'text-wabi-down'}`}>
+                    {hideBalances
+                      ? `${h.profitPct >= 0 ? '+' : ''}${h.profitPct.toFixed(1)}%`
+                      : `${h.profitTwd >= 0 ? '+' : ''}${formatCurrency(h.profitTwd)} (${h.profitPct >= 0 ? '+' : ''}${h.profitPct.toFixed(1)}%)`}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </motion.div>
+      )}
 
       {/* Allocation Breakdown */}
       <div className="grid grid-cols-1 gap-6 pb-4">

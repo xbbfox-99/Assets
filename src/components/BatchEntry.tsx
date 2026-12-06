@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence, Reorder, useDragControls } from 'motion/react';
-import { X, Save, Calculator, Landmark, Plus, ChevronUp, ChevronDown, RefreshCw, TrendingUp, TrendingDown, Trash2, GripVertical } from 'lucide-react';
+import { X, Save, Calculator, Landmark, Plus, ChevronUp, ChevronDown, RefreshCw, TrendingUp, TrendingDown, Trash2, GripVertical, Copy } from 'lucide-react';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
 import { useAuth } from '../lib/AuthContext';
 import { collection, addDoc, doc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
@@ -15,6 +15,7 @@ interface BatchEntryProps {
   initialItems?: (Asset | Liability | Investment)[];
   isClone?: boolean;
   autoSyncDraft?: AutoSyncDraft | null;
+  latestSnapshotItems?: (Asset | Liability | Investment)[];
 }
 
 // Internal component for Draggable items with restricted handle
@@ -261,7 +262,7 @@ const BankItem: React.FC<{
   );
 };
 
-export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, isClone, autoSyncDraft }) => {
+export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, isClone, autoSyncDraft, latestSnapshotItems }) => {
   const { user } = useAuth();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
@@ -634,11 +635,37 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
 
       const symbols = Array.from(new Set(queryList.filter(Boolean))).join(',');
 
-      const response = await fetch(`/api/prices?symbols=${encodeURIComponent(symbols)}`);
-      if (!response.ok) {
-        throw new Error(`伺服器回應異常 (${response.status})`);
+      let data: any[] = [];
+      let usedStaticFallback = false;
+      try {
+        const response = await fetch(`/api/prices?symbols=${encodeURIComponent(symbols)}`);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error('Static host returned non-JSON');
+        }
+        data = await response.json();
+      } catch {
+        // Static GitHub Pages fallback: fetch crypto prices directly from Binance & refresh FX rates
+        usedStaticFallback = true;
+        try {
+          const btcRes = await fetch('https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT');
+          if (btcRes.ok) {
+            const btcJson = await btcRes.json();
+            if (btcJson?.price) {
+              data.push({ Code: 'BTC', ClosingPrice: btcJson.price });
+              data.push({ Code: '比特幣', ClosingPrice: btcJson.price });
+            }
+          }
+        } catch {
+          // ignore
+        }
       }
-      const data = await response.json();
+
+      // Also refresh all foreign currency exchange rates in parallel
+      const fxUpdated = await refreshAllExchangeRates(true);
       
       const priceMap: Record<string, number> = {};
       data.forEach((item: any) => {
@@ -694,7 +721,22 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
       setInvestmentData(newInvestData);
 
       // User feedback
-      if (updatedCount > 0) {
+      if (usedStaticFallback) {
+        const parts: string[] = [];
+        if (updatedCount > 0) parts.push(`已更新 ${updatedCount} 筆加密貨幣市價`);
+        if (fxUpdated > 0) parts.push(`已更新 ${fxUpdated} 筆外幣匯率`);
+        if (parts.length > 0) {
+          toast.success(
+            '已更新即時匯率／幣價',
+            `${parts.join('、')}。台股與美股即時市價將於每月自動同步或本機模式更新。`
+          );
+        } else {
+          toast.warning(
+            '靜態網頁模式限制',
+            'GitHub Pages 靜態網頁無法直連台美股報價伺服器，台美股將隨每月 16 號同步自動更新市價。'
+          );
+        }
+      } else if (updatedCount > 0) {
         if (unmatchedItems.length > 0) {
           toast.warning(
             `已成功更新 ${updatedCount} 筆股票市價`,
@@ -718,6 +760,82 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
     } finally {
       setIsFetching(false);
     }
+  };
+
+  const refreshAllExchangeRates = async (silent = false): Promise<number> => {
+    const foreignItems: { id: string; curr: string }[] = [];
+    institutions.forEach(inst => {
+      inst.items.forEach((item: ProjectItem) => {
+        const curr = currencies[item.id] || item.currency || 'TWD';
+        if (curr !== 'TWD') {
+          foreignItems.push({ id: item.id, curr });
+        }
+      });
+    });
+    if (foreignItems.length === 0) {
+      if (!silent) toast.warning('無外幣項目', '目前沒有需要更新匯率的外幣項目。');
+      return 0;
+    }
+    const uniqueCurrencies = Array.from(new Set(foreignItems.map(f => f.curr)));
+    const rateMap: Record<string, number> = {};
+    await Promise.all(
+      uniqueCurrencies.map(async (curr) => {
+        rateMap[curr] = await getExchangeRate(curr, 'TWD');
+      })
+    );
+    setExchangeRates(prev => {
+      const next = { ...prev };
+      foreignItems.forEach(({ id, curr }) => {
+        if (rateMap[curr]) next[id] = rateMap[curr].toString();
+      });
+      return next;
+    });
+    if (!silent) {
+      const summary = uniqueCurrencies.map(c => `${c} ${rateMap[c]?.toFixed(3)}`).join(' / ');
+      toast.success('匯率已更新', summary);
+    }
+    return foreignItems.length;
+  };
+
+  const handlePrefillFromLatest = () => {
+    if (!latestSnapshotItems || latestSnapshotItems.length === 0) {
+      toast.warning('尚無歷史紀錄', '目前沒有上期紀錄可供帶入。');
+      return;
+    }
+    const byName = new Map<string, any>();
+    latestSnapshotItems.forEach((it: any) => {
+      if (it?.name) byName.set(String(it.name).trim(), it);
+    });
+    const nextAmounts = { ...amounts };
+    const nextCurrencies = { ...currencies };
+    const nextExRates = { ...exchangeRates };
+    const nextInvest = { ...investmentData };
+    let filled = 0;
+
+    institutions.forEach((inst) => {
+      inst.items.forEach((item: ProjectItem) => {
+        const prev = byName.get(item.name.trim());
+        if (!prev) return;
+        if (item.type === 'investment') {
+          nextInvest[item.id] = {
+            shares: prev.shares != null ? String(prev.shares) : '',
+            price: prev.marketPrice != null ? String(prev.marketPrice) : '',
+            cost: prev.avgCost != null ? String(prev.avgCost) : '',
+          };
+        } else if (prev.amount != null) {
+          nextAmounts[item.id] = String(prev.amount);
+        }
+        if (prev.currency) nextCurrencies[item.id] = prev.currency;
+        if (prev.exchangeRate != null) nextExRates[item.id] = String(prev.exchangeRate);
+        filled++;
+      });
+    });
+
+    setAmounts(nextAmounts);
+    setCurrencies(nextCurrencies);
+    setExchangeRates(nextExRates);
+    setInvestmentData(nextInvest);
+    toast.success('已帶入上期數值', `已預填 ${filled} 筆項目，可直接微調後儲存。`);
   };
 
   const handleAmountChange = (id: string, value: string) => {
@@ -1084,8 +1202,8 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
           </div>
         </div>
 
-        <div className="flex items-center gap-3 mb-4">
-          <div className="flex-1 space-y-0.5">
+        <div className="flex items-end gap-2 mb-4">
+          <div className="flex-1 space-y-0.5 min-w-0">
             <label className="text-[8px] text-wabi-stone uppercase tracking-widest block px-1">結算日期 Date</label>
             <input 
               type="date" 
@@ -1094,13 +1212,26 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
               className="w-full bg-wabi-paper border border-wabi-accent/45 rounded-xl px-3 py-2 text-[11px] text-wabi-ink focus:outline-none shadow-sm"
             />
           </div>
+          {!isEditing && !autoSyncDraft && latestSnapshotItems && latestSnapshotItems.length > 0 && (
+            <button
+              type="button"
+              onClick={handlePrefillFromLatest}
+              className="px-2.5 py-2 bg-wabi-paper rounded-xl text-wabi-ink border border-wabi-accent/40 flex items-center gap-1 hover:bg-wabi-accent/20 transition-colors shrink-0"
+              title="一鍵帶入上期數值"
+            >
+              <Copy size={12} />
+              <span className="text-[10px] font-bold">帶入上期</span>
+            </button>
+          )}
           <button 
+            type="button"
             onClick={fetchPrices}
             disabled={isFetching}
-            className="px-3 py-2 bg-wabi-paper rounded-xl text-wabi-ink border border-wabi-accent/40 flex items-center gap-1.5 hover:bg-wabi-accent/20 transition-colors disabled:opacity-50 mt-3"
+            className="px-2.5 py-2 bg-wabi-paper rounded-xl text-wabi-ink border border-wabi-accent/40 flex items-center gap-1 hover:bg-wabi-accent/20 transition-colors disabled:opacity-50 shrink-0"
+            title="更新即時市價與外幣匯率"
           >
             <RefreshCw size={12} className={isFetching ? 'animate-spin' : ''} />
-            <span className="text-[10px] font-bold">市價</span>
+            <span className="text-[10px] font-bold">市價/匯率</span>
           </button>
         </div>
 
