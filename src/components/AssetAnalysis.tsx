@@ -3,6 +3,7 @@ import { Asset, Liability, Investment } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, ComposedChart, Line, Bar, CartesianGrid } from 'recharts';
 import { TrendingUp, TrendingDown, CheckSquare, Square, Filter, BarChart3, Activity } from 'lucide-react';
+import { FlowAnalysisSection } from './FlowAnalysisSection';
 
 interface AssetAnalysisProps {
   assets: Asset[];
@@ -401,6 +402,19 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
                 </div>
             )}
         </div>
+      </motion.div>
+
+      {/* Account Balance Flow & Attribution Analysis */}
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+      >
+        <FlowAnalysisSection
+          assets={assets.filter(isIncluded)}
+          liabilities={liabilities.filter(isIncluded)}
+          investments={investments.filter(isIncluded)}
+          hideBalances={hideBalances}
+        />
       </motion.div>
 
       {/* Investment Analysis Chart */}

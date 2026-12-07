@@ -859,25 +859,49 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
     e.target.value = '';
 
     setIsParsingScreenshot(true);
+    const startTs = performance.now();
     try {
       const allItems: ProjectItem[] = institutions.flatMap((inst) => inst.items);
-      const matches = await parseScreenshotsWithGemini(files, allItems);
-      if (matches.length === 0) {
-        toast.warning('未辨識到對應項目', '截圖中未找到與您帳戶清單相符的餘額或持股數字，請確認畫面清楚顯示數字。');
+      const { matches, newInvestments } = await parseScreenshotsWithGemini(files, allItems);
+      if (matches.length === 0 && newInvestments.length === 0) {
+        toast.warning(
+          '未辨識到對應項目',
+          '請確認截圖為國泰證券 App「庫存」畫面或清楚顯示餘額與股數的畫面。'
+        );
         return;
       }
 
-      const itemById = new Map(allItems.map((i) => [i.id, i]));
+      const nextInstitutions = institutions.map((inst) => ({
+        ...inst,
+        items: [...inst.items],
+      }));
+      const itemById = new Map<string, ProjectItem>();
+      const investBySymbol = new Map<string, ProjectItem>();
+      nextInstitutions.forEach((inst) => {
+        inst.items.forEach((it) => {
+          itemById.set(it.id, it);
+          if (it.type === 'investment') {
+            const sym = getEffectiveSymbol(it).toUpperCase();
+            if (sym) investBySymbol.set(sym, it);
+          }
+        });
+      });
+
       const nextAmounts = { ...amounts };
       const nextCurrencies = { ...currencies };
+      const nextExRates = { ...exchangeRates };
       const nextInvest = { ...investmentData };
       const nextNotes = { ...screenshotNotes };
       const matchedNames: string[] = [];
+      const addedNames: string[] = [];
+      const foreignIdsToFetch: { id: string; curr: string }[] = [];
+      let updatedInvestmentCount = 0;
 
       for (const m of matches) {
         const target = itemById.get(m.itemId);
         if (!target) continue;
         if (target.type === 'investment') {
+          updatedInvestmentCount++;
           const prevInv = nextInvest[target.id] || { shares: '', price: '', cost: '' };
           nextInvest[target.id] = {
             shares: m.shares != null ? String(m.shares) : prevInv.shares,
@@ -887,21 +911,128 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
         } else if (m.amount != null) {
           nextAmounts[target.id] = String(m.amount);
         }
-        if (m.currency) {
-          nextCurrencies[target.id] = m.currency.toUpperCase();
+        const curr = (m.currency || nextCurrencies[target.id] || target.currency || 'TWD').toUpperCase();
+        nextCurrencies[target.id] = curr;
+        if (curr !== 'TWD' && (!nextExRates[target.id] || Number(nextExRates[target.id]) <= 1)) {
+          foreignIdsToFetch.push({ id: target.id, curr });
         }
-        nextNotes[target.id] = m.note ? `📷 ${m.note}` : '📷 由截圖辨識自動填入';
+        nextNotes[target.id] = m.note ? `📷 ${m.note}` : '📷 截圖辨識填入';
         matchedNames.push(target.name);
+      }
+
+      // Auto-add any stocks recognized in screenshot (e.g. Cathay Securities App) that aren't in catalog yet
+      if (newInvestments.length > 0) {
+        let investInstIdx = nextInstitutions.findIndex(
+          (inst) => inst.id === 'inst-invest' || inst.name === '股票與投資'
+        );
+        if (investInstIdx < 0) {
+          nextInstitutions.push({
+            id: 'inst-invest',
+            name: '股票與投資',
+            items: [],
+          });
+          investInstIdx = nextInstitutions.length - 1;
+        }
+
+        for (const inv of newInvestments) {
+          const sym = (inv.symbol || getEffectiveSymbol({ name: inv.name })).toUpperCase();
+          const existing = sym ? investBySymbol.get(sym) : undefined;
+          if (existing) {
+            updatedInvestmentCount++;
+            const prevInv = nextInvest[existing.id] || { shares: '', price: '', cost: '' };
+            nextInvest[existing.id] = {
+              shares: inv.shares != null ? String(inv.shares) : prevInv.shares,
+              price: inv.marketPrice != null ? String(inv.marketPrice) : prevInv.price,
+              cost: inv.avgCost != null ? String(inv.avgCost) : prevInv.cost,
+            };
+            nextCurrencies[existing.id] = inv.currency;
+            if (inv.currency !== 'TWD' && (!nextExRates[existing.id] || Number(nextExRates[existing.id]) <= 1)) {
+              foreignIdsToFetch.push({ id: existing.id, curr: inv.currency });
+            }
+            nextNotes[existing.id] = inv.note ? `📷 ${inv.note}` : '📷 截圖辨識填入';
+            matchedNames.push(existing.name);
+            continue;
+          }
+
+          const newId = `inv-${(sym || 'stk').toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+          const newItem: ProjectItem = {
+            id: newId,
+            name: inv.name,
+            symbol: sym || undefined,
+            bank: nextInstitutions[investInstIdx].name,
+            category: inv.category || 'stock',
+            type: 'investment',
+            currency: inv.currency,
+          };
+          nextInstitutions[investInstIdx].items.push(newItem);
+          if (sym) investBySymbol.set(sym, newItem);
+
+          updatedInvestmentCount++;
+          nextInvest[newId] = {
+            shares: inv.shares != null ? String(inv.shares) : '',
+            price: inv.marketPrice != null ? String(inv.marketPrice) : '',
+            cost: inv.avgCost != null ? String(inv.avgCost) : '',
+          };
+          nextCurrencies[newId] = inv.currency;
+          nextExRates[newId] = '1';
+          if (inv.currency !== 'TWD') {
+            foreignIdsToFetch.push({ id: newId, curr: inv.currency });
+          }
+          nextNotes[newId] = inv.note ? `📷 新增・${inv.note}` : '📷 截圖自動新增持股';
+          addedNames.push(sym && sym !== inv.name ? `${inv.name}(${sym})` : inv.name);
+        }
+
+        if (addedNames.length > 0) {
+          setInstitutions(nextInstitutions);
+          saveTemplates(nextInstitutions);
+        }
       }
 
       setAmounts(nextAmounts);
       setCurrencies(nextCurrencies);
+      setExchangeRates(nextExRates);
       setInvestmentData(nextInvest);
       setScreenshotNotes(nextNotes);
 
+      // Automatically fetch live FX rate for any newly filled foreign-currency stocks (e.g. USD)
+      if (foreignIdsToFetch.length > 0) {
+        const uniqueCurrs = Array.from(new Set(foreignIdsToFetch.map((f) => f.curr)));
+        const rateMap: Record<string, number> = {};
+        await Promise.all(
+          uniqueCurrs.map(async (curr) => {
+            try {
+              rateMap[curr] = await getExchangeRate(curr, 'TWD');
+            } catch {
+              // ignore individual rate error
+            }
+          })
+        );
+        setExchangeRates((prev) => {
+          const updated = { ...prev };
+          foreignIdsToFetch.forEach(({ id, curr }) => {
+            if (rateMap[curr]) updated[id] = String(rateMap[curr]);
+          });
+          return updated;
+        });
+      }
+
+      // In paged mode, jump directly to 股票與投資 when stocks were parsed so user sees them right away
+      if (viewMode === 'paged' && updatedInvestmentCount > 0) {
+        const investIdx = nextInstitutions.findIndex(
+          (inst) => inst.id === 'inst-invest' || inst.name === '股票與投資'
+        );
+        if (investIdx >= 0 && investIdx !== currentInstIndex) {
+          setCurrentInstIndex(investIdx);
+        }
+      }
+
+      const elapsedSec = ((performance.now() - startTs) / 1000).toFixed(1);
+      const summaryParts: string[] = [];
+      if (matchedNames.length > 0) summaryParts.push(`更新 ${matchedNames.length} 筆`);
+      if (addedNames.length > 0) summaryParts.push(`自動新增 ${addedNames.length} 筆`);
       toast.success(
-        `截圖辨識完成（共填入 ${matchedNames.length} 筆）`,
-        matchedNames.join('、')
+        `截圖辨識完成（${summaryParts.join('、')}・${elapsedSec}秒）`,
+        [...matchedNames, ...addedNames].join('、')
       );
     } catch (err: any) {
       console.error('Screenshot parse error:', err);
@@ -959,13 +1090,61 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
     latestSnapshotItems.forEach((it: any) => {
       if (it?.name) byName.set(String(it.name).trim(), it);
     });
+
+    const nextInstitutions = institutions.map((inst) => ({
+      ...inst,
+      items: [...inst.items],
+    }));
+    const existingNames = new Set<string>();
+    const existingSymbols = new Set<string>();
+    nextInstitutions.forEach((inst) => {
+      inst.items.forEach((it) => {
+        existingNames.add(it.name.trim());
+        if (it.type === 'investment') {
+          const sym = getEffectiveSymbol(it).toUpperCase();
+          if (sym) existingSymbols.add(sym);
+        }
+      });
+    });
+
+    // Also restore custom investments from latest snapshot (e.g. VOO, NOK) that aren't in default template
+    let addedCustomCount = 0;
+    let investInstIdx = nextInstitutions.findIndex(
+      (inst) => inst.id === 'inst-invest' || inst.name === '股票與投資'
+    );
+    latestSnapshotItems.forEach((prev: any) => {
+      const name = String(prev?.name || '').trim();
+      if (!name || existingNames.has(name)) return;
+      const isInv = prev.type === 'investment' || 'shares' in prev;
+      if (!isInv) return;
+      const sym = getEffectiveSymbol(prev).toUpperCase();
+      if (sym && existingSymbols.has(sym)) return;
+      if (investInstIdx < 0) {
+        nextInstitutions.push({ id: 'inst-invest', name: '股票與投資', items: [] });
+        investInstIdx = nextInstitutions.length - 1;
+      }
+      const newId = `prev-${(sym || 'stk').toLowerCase().replace(/[^a-z0-9]/g, '')}-${Math.random().toString(36).slice(2, 7)}`;
+      nextInstitutions[investInstIdx].items.push({
+        id: newId,
+        name,
+        symbol: sym || prev.symbol,
+        bank: nextInstitutions[investInstIdx].name,
+        category: prev.category || 'stock',
+        type: 'investment',
+        currency: prev.currency || 'TWD',
+      });
+      existingNames.add(name);
+      if (sym) existingSymbols.add(sym);
+      addedCustomCount++;
+    });
+
     const nextAmounts = { ...amounts };
     const nextCurrencies = { ...currencies };
     const nextExRates = { ...exchangeRates };
     const nextInvest = { ...investmentData };
     let filled = 0;
 
-    institutions.forEach((inst) => {
+    nextInstitutions.forEach((inst) => {
       inst.items.forEach((item: ProjectItem) => {
         const prev = byName.get(item.name.trim());
         if (!prev) return;
@@ -984,6 +1163,9 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
       });
     });
 
+    if (addedCustomCount > 0) {
+      setInstitutions(nextInstitutions);
+    }
     setAmounts(nextAmounts);
     setCurrencies(nextCurrencies);
     setExchangeRates(nextExRates);
@@ -1378,7 +1560,7 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
             onClick={handleScreenshotButtonClick}
             disabled={isParsingScreenshot}
             className="px-2.5 py-2 bg-wabi-ink text-wabi-bg rounded-xl flex items-center gap-1 hover:opacity-90 transition-opacity disabled:opacity-50 shrink-0 shadow-sm"
-            title="上傳集保 e手掌握或網銀截圖，AI 自動填入餘額與持股"
+            title="上傳國泰證券 App 庫存／集保／網銀截圖（可多選），AI 自動填入並新增持股"
           >
             <Camera size={12} className={isParsingScreenshot ? 'animate-pulse' : ''} />
             <span className="text-[10px] font-bold">{isParsingScreenshot ? '辨識中' : '截圖填入'}</span>
