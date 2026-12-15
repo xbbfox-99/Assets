@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Asset, Liability, Investment } from '../types';
 import { Trash2, Calendar, Check, X, Copy } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { getLocalDateKey } from '../lib/dateUtils';
 
 interface BatchHistoryListProps {
   title: string;
@@ -50,9 +51,8 @@ export const BatchHistoryList: React.FC<BatchHistoryListProps> = ({
   }
 
   const groups = items.reduce((acc, item) => {
-    const ts = getExactTimestamp(item.updatedAt);
-    const dateObj = item.updatedAt?.toDate ? item.updatedAt.toDate() : new Date(item.updatedAt);
-    const dateStr = dateObj.toISOString().split('T')[0];
+    const dateStr = getLocalDateKey(item.updatedAt);
+    if (!dateStr) return acc;
 
     if (!acc[dateStr]) {
       acc[dateStr] = {
@@ -65,12 +65,13 @@ export const BatchHistoryList: React.FC<BatchHistoryListProps> = ({
     
     let amount = 0;
     const isLiability = item.type === 'liability' || (['loan', 'card', 'investment_payable'].includes((item as any).category));
+    const rate = ('exchangeRate' in item ? Number((item as any).exchangeRate) : 1) || 1;
     
     if ('amount' in item) {
-      amount = item.amount * (('exchangeRate' in item ? item.exchangeRate : 1) || 1);
+      amount = Number(item.amount || 0) * rate;
     } else if (('marketPrice' in item || 'price' in item) && 'shares' in item) {
-      const price = (item as any).marketPrice || (item as any).price || 0;
-      amount = price * item.shares;
+      const price = Number((item as any).marketPrice || (item as any).price || 0);
+      amount = price * Number(item.shares || 0) * rate;
     }
     
     if (isLiability) {

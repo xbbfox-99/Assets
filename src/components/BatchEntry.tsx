@@ -10,6 +10,7 @@ import { getExchangeRate } from '../lib/exchangeRate';
 import { getEffectiveSymbol } from '../lib/stockHelper';
 import { getSavedGeminiApiKey, saveGeminiApiKeyEverywhere, parseScreenshotsWithGemini } from '../lib/screenshotParser';
 import { useToast } from '../lib/ToastContext';
+import { getLocalDateKey, parseDateInputToTimestamp } from '../lib/dateUtils';
 
 interface BatchEntryProps {
   onClose: () => void;
@@ -277,7 +278,7 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
   const { user } = useAuth();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
-  const [date, setDate] = useState(autoSyncDraft?.targetDate || new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(autoSyncDraft?.targetDate || getLocalDateKey(new Date()));
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [hasLoadedTemplates, setHasLoadedTemplates] = useState(false);
   const [draftMetaByItemId, setDraftMetaByItemId] = useState<Record<string, AutoSyncDraftItem>>({});
@@ -426,9 +427,8 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
         const newInvest: Record<string, any> = { ...investmentData };
         
         const firstItem = initialItems[0];
-        const timestamp = firstItem.updatedAt;
-        const targetDate = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
-        setDate(targetDate.toISOString().split('T')[0]);
+        const parsedDateKey = getLocalDateKey(firstItem.updatedAt);
+        if (parsedDateKey) setDate(parsedDateKey);
 
         // Group initial items by bank
         const groupedBatchItems: Record<string, (Asset | Liability | Investment)[]> = {};
@@ -537,15 +537,23 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
           setDate(autoSyncDraft.targetDate);
         }
 
+        const draftInstitutions = baseInstitutions.map((inst) => ({
+          ...inst,
+          items: [...inst.items],
+        }));
+
+        const draftEntries = Object.values(autoSyncDraft.items) as AutoSyncDraftItem[];
         const draftByName = new Map<string, AutoSyncDraftItem>();
-        (Object.values(autoSyncDraft.items) as AutoSyncDraftItem[]).forEach((entry) => {
+        draftEntries.forEach((entry) => {
           if (entry?.name) {
             draftByName.set(entry.name.trim(), entry);
             draftByName.set(entry.name.trim().toUpperCase(), entry);
           }
         });
 
-        baseInstitutions.forEach((inst) => {
+        const matchedDraftEntries = new Set<AutoSyncDraftItem>();
+
+        draftInstitutions.forEach((inst) => {
           inst.items.forEach((item: ProjectItem) => {
             const effSymbol = item.type === 'investment' ? getEffectiveSymbol(item).toUpperCase() : '';
             const matched =
@@ -559,6 +567,7 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
               : ((item as any).exchangeRate?.toString() || '1');
 
             if (matched) {
+              matchedDraftEntries.add(matched);
               newDraftMeta[item.id] = matched;
               if (item.type === 'investment') {
                 newInvest[item.id] = {
@@ -578,7 +587,59 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
           });
         });
 
-        setInstitutions(baseInstitutions);
+        // Preserve custom holdings or synced items that are not in the saved template yet
+        draftEntries.forEach((entry, idx) => {
+          if (!entry?.name || matchedDraftEntries.has(entry)) return;
+          const entryName = entry.name.trim();
+          const entryType = entry.type || 'asset';
+          const rawBank = normalizeBankName(entry.bank || (entryType === 'investment' ? '股票與投資' : '其他'));
+
+          let targetInst =
+            entryType === 'investment'
+              ? draftInstitutions.find((inst) => normalizeBankName(inst.name) === rawBank) ||
+                draftInstitutions.find((inst) => inst.id === 'inst-invest' || inst.name === '股票與投資')
+              : draftInstitutions.find((inst) => normalizeBankName(inst.name) === rawBank);
+
+          if (!targetInst) {
+            targetInst = {
+              id: entryType === 'investment' ? 'inst-invest' : `inst-draft-${idx}`,
+              name: rawBank,
+              items: [],
+            };
+            draftInstitutions.push(targetInst);
+          }
+
+          const sym = entryType === 'investment' ? ((entry as any).symbol || getEffectiveSymbol({ name: entryName })) : undefined;
+          const curr = (entry.currency || 'TWD') as ProjectItem['currency'];
+          const newId = `draft-${idx}-${entryName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'item'}`;
+          const newItem: ProjectItem = {
+            id: newId,
+            name: entryName,
+            bank: targetInst.name,
+            category:
+              (entry as any).category ||
+              (entryType === 'investment' ? 'stock' : entryType === 'liability' ? 'loan' : curr !== 'TWD' ? 'foreign' : 'saving'),
+            type: entryType,
+            symbol: sym || undefined,
+            currency: curr,
+          };
+
+          targetInst.items.push(newItem);
+          newDraftMeta[newId] = entry;
+          newCurrencies[newId] = curr || 'TWD';
+          newExRates[newId] = entry.exchangeRate != null ? String(entry.exchangeRate) : '1';
+          if (entryType === 'investment') {
+            newInvest[newId] = {
+              shares: entry.shares != null ? String(entry.shares) : '',
+              price: entry.marketPrice != null ? String(entry.marketPrice) : '',
+              cost: entry.avgCost != null ? String(entry.avgCost) : '',
+            };
+          } else {
+            newAmounts[newId] = entry.amount != null ? String(entry.amount) : '';
+          }
+        });
+
+        setInstitutions(draftInstitutions);
         setAmounts(newAmounts);
         setCurrencies(newCurrencies);
         setExchangeRates(newExRates);
@@ -1402,7 +1463,7 @@ export const BatchEntry: React.FC<BatchEntryProps> = ({ onClose, initialItems, i
 
     setLoading(true);
     try {
-      const timestamp = new Date(date);
+      const timestamp = parseDateInputToTimestamp(date);
 
       // If editing, find out which items were removed to delete them
       if (isEditing && initialItems) {

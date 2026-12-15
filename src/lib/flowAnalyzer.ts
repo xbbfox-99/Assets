@@ -1,6 +1,7 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { Asset, Liability, Investment } from '../types';
 import { getSavedGeminiApiKey } from './screenshotParser';
+import { getLocalDateKey } from './dateUtils';
 
 export interface FlowAccountItem {
   key: string;
@@ -50,13 +51,8 @@ export interface PeriodFlowReport {
 }
 
 function getDateKey(item: { updatedAt?: any }): string | null {
-  if (!item?.updatedAt) return null;
-  const d = item.updatedAt?.toDate ? item.updatedAt.toDate() : new Date(item.updatedAt);
-  if (Number.isNaN(d.getTime())) return null;
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+  const key = getLocalDateKey(item?.updatedAt);
+  return key || null;
 }
 
 export function extractSnapshotDates(
@@ -566,7 +562,20 @@ ${JSON.stringify(compactPayload)}
     } catch (err: any) {
       lastErr = err;
       const msg = String(err?.message || '');
-      if (err?.status === 404 || msg.includes('404') || msg.includes('no longer available')) {
+      if (attempt.thinkingConfig && (msg.includes('thinking') || msg.includes('Thinking'))) {
+        try {
+          const retryRes = await ai.models.generateContent({
+            model: attempt.model,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config: { temperature: 0.3 },
+          });
+          const retryText = (retryRes.text || '').trim();
+          if (retryText) return retryText;
+        } catch (retryErr: any) {
+          lastErr = retryErr;
+        }
+      }
+      if (err?.status === 404 || msg.includes('404') || msg.includes('no longer available') || msg.includes('not found')) {
         continue;
       }
       throw err;
