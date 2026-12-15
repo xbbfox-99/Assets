@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, ComposedChart, Line, Bar, CartesianGrid } from 'recharts';
 import { TrendingUp, TrendingDown, CheckSquare, Square, Filter, BarChart3, Activity } from 'lucide-react';
 import { FlowAnalysisSection } from './FlowAnalysisSection';
+import { getLocalDateKey } from '../lib/dateUtils';
 
 interface AssetAnalysisProps {
   assets: Asset[];
@@ -43,6 +44,7 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
 
     allItems.forEach(item => {
       const dateObj = item.updatedAt?.toDate ? item.updatedAt.toDate() : new Date(item.updatedAt);
+      if (Number.isNaN(dateObj.getTime())) return;
       // Normalize to start of day for grouping
       const midnight = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate()).getTime();
       const dateStr = dateObj.toLocaleDateString('zh-TW', { month: '2-digit', day: '2-digit' });
@@ -79,6 +81,7 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
 
     includedInvestments.forEach(inv => {
       const dateObj = inv.updatedAt?.toDate ? inv.updatedAt.toDate() : new Date(inv.updatedAt);
+      if (Number.isNaN(dateObj.getTime())) return;
       const midnight = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate()).getTime();
       const dateStr = dateObj.toLocaleDateString('zh-TW', { month: '2-digit', day: '2-digit' });
 
@@ -102,23 +105,19 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
     }));
   })();
 
-  // 2. Asset Allocation Data (Latest snapshot)
+  // 2. Asset Allocation Data (Latest snapshot by local calendar day)
   const getAllocationData = () => {
     const includedAssets = assets.filter(isIncluded);
     const includedInvestments = investments.filter(isIncluded);
     
     if (includedAssets.length === 0 && includedInvestments.length === 0) return [];
     
-    // Find latest date from all items
     const all = [...includedAssets, ...includedInvestments];
-    const latestTs = Math.max(...all.map(i => i.updatedAt?.toDate ? i.updatedAt.toDate().getTime() : new Date(i.updatedAt).getTime()));
-    
-    // Normalize latestTs to start of day if needed, but here we just want the batch
-    const latestItems = all.filter(i => {
-        const ts = i.updatedAt?.toDate ? i.updatedAt.toDate().getTime() : new Date(i.updatedAt).getTime();
-        // Allow within same minute/second if multiple fields updated slightly different, but usually they are exact
-        return Math.abs(ts - latestTs) < 1000;
-    });
+    const dateKeys = all.map(i => getLocalDateKey(i.updatedAt)).filter(Boolean).sort((a, b) => b.localeCompare(a));
+    if (dateKeys.length === 0) return [];
+    const latestDateStr = dateKeys[0];
+
+    const latestItems = all.filter(i => getLocalDateKey(i.updatedAt) === latestDateStr);
 
     const categories: { [key: string]: number } = {};
     latestItems.forEach(i => {
@@ -164,16 +163,13 @@ export const AssetAnalysis: React.FC<AssetAnalysisProps> = ({ assets, liabilitie
   const holdingsLeaderboard = (() => {
     const includedInvestments = investments.filter(isIncluded);
     if (includedInvestments.length === 0) return [];
-    const latestTs = Math.max(
-      ...includedInvestments.map((i) =>
-        i.updatedAt?.toDate ? i.updatedAt.toDate().getTime() : new Date(i.updatedAt).getTime()
-      )
-    );
-    const latestDateStr = new Date(latestTs).toISOString().slice(0, 10);
-    const latestInvs = includedInvestments.filter((i) => {
-      const d = i.updatedAt?.toDate ? i.updatedAt.toDate() : new Date(i.updatedAt);
-      return d.toISOString().slice(0, 10) === latestDateStr;
-    });
+    const dateKeys = includedInvestments
+      .map((i) => getLocalDateKey(i.updatedAt))
+      .filter(Boolean)
+      .sort((a, b) => b.localeCompare(a));
+    if (dateKeys.length === 0) return [];
+    const latestDateStr = dateKeys[0];
+    const latestInvs = includedInvestments.filter((i) => getLocalDateKey(i.updatedAt) === latestDateStr);
 
     const rows = latestInvs.map((inv) => {
       const rate = inv.exchangeRate || 1;

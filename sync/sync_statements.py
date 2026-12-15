@@ -153,16 +153,28 @@ def _inspect_pdf(pdf_path_str: str, password_env: str) -> int:
     return 0
 
 
+def _default_taipei_month() -> str:
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="WabiBalance Gmail Bank Statement Auto-Sync")
     parser.add_argument(
         "--month",
-        default=dt.date.today().strftime("%Y-%m"),
+        default=_default_taipei_month(),
         help="Target sync month in YYYY-MM (window: prev month 17th ~ target month 16th)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Parse and write local JSON only; skip Firestore write")
     parser.add_argument("--download-only", action="store_true", help="Only download PDFs/HTML from Gmail")
     parser.add_argument("--local-only", action="store_true", help="Skip Gmail; re-parse files in sync/downloads/YYYY-MM")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "imap", "cli"),
+        default="auto",
+        help="Gmail fetch backend: imap (cloud App Password), cli (local Antigravity CLI), or auto",
+    )
+    parser.add_argument("--commit", action="store_true", help="Also commit merged snapshot directly to Firestore")
+    parser.add_argument("--date", help="Override commit date (YYYY-MM-DD) when using --commit")
     parser.add_argument("--after", help="Override Gmail after:YYYY/MM/DD")
     parser.add_argument("--before", help="Override Gmail before:YYYY/MM/DD")
     parser.add_argument(
@@ -202,6 +214,7 @@ def main() -> int:
             after_override=args.after,
             before_override=args.before,
             only_account=args.account,
+            backend=args.backend,
         )
 
     if args.download_only:
@@ -221,7 +234,7 @@ def main() -> int:
             html_body=item.html_body,
         )
         reports.append(rep)
-        print(f"  [Parse] {rep.source_label}: {rep.status} — {rep.message}")
+        print(f"  [Parse] {rep.source_label}: {rep.status} ({len(rep.fields)} field(s))")
         for f in rep.fields:
             # Prefer digital statement over general e-statement if both exist, or keep newest
             if f.item_name not in parsed_by_item or item.source.key == "landbank_digital":
@@ -230,7 +243,7 @@ def main() -> int:
     btc_field = _fetch_bitopro_btc()
     if btc_field:
         parsed_by_item[btc_field.item_name] = btc_field
-        print(f"  [API] BitoPro BTC balance: {btc_field.shares}")
+        print("  [API] BitoPro BTC balance fetched")
 
     # Build draft payload compatible with WabiBalance frontend (users/{uid}/settings/autoSyncDraft)
     now_iso = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat()
@@ -281,25 +294,28 @@ def main() -> int:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     local_out = OUTPUT_DIR / f"{month_str}-draft.json"
     local_out.write_text(json.dumps(draft_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\nSaved local draft report -> {local_out}")
+    print(f"\nSaved draft report -> {local_out.name} (synced={len(draft_items)})")
 
     if args.dry_run:
         print("[DRY RUN] Skipping Firestore write.")
         return 0
 
     # Push draft to Firebase Firestore via official Firebase JS SDK helper
-    node_candidates = [
-        Path(r"C:\Users\Rai\.gemini\antigravity\scratch\.tools\node\node.exe"),
-        Path(shutil.which("node") or ""),
-    ]
-    node_exe = next((p for p in node_candidates if str(p) and p.is_file()), None)
-    if not node_exe:
+    node_env = os.getenv("NODE_BIN", "").strip()
+    node_exe = Path(node_env) if node_env else Path(shutil.which("node") or "")
+    if not str(node_exe) or not node_exe.is_file():
         print("[ERROR] Node.js binary not found for Firestore push.")
         return 1
 
     push_script = SYNC_DIR / "push_draft_to_firestore.mjs"
+    push_cmd = [str(node_exe), str(push_script), str(local_out)]
+    if args.commit:
+        push_cmd.append("--commit")
+    if args.date:
+        push_cmd.extend(["--date", args.date])
+
     proc = subprocess.run(
-        [str(node_exe), str(push_script), str(local_out)],
+        push_cmd,
         cwd=str(SYNC_DIR.parent),
         text=True,
         encoding="utf-8",

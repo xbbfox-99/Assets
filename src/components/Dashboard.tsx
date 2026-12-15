@@ -23,6 +23,7 @@ import { collection, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/AuthContext';
 import { useToast } from '../lib/ToastContext';
+import { getLocalDateKey, getTimestampMs } from '../lib/dateUtils';
 
 interface DashboardProps {
   assets: Asset[];
@@ -57,14 +58,11 @@ const PRESET_REMINDERS = [
 ];
 
 function getItemTimestampMs(item: { updatedAt?: any }): number {
-  if (!item?.updatedAt) return 0;
-  const d = item.updatedAt?.toDate ? item.updatedAt.toDate() : new Date(item.updatedAt);
-  const ms = d.getTime();
-  return Number.isNaN(ms) ? 0 : ms;
+  return getTimestampMs(item?.updatedAt);
 }
 
 function getDateKey(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+  return getLocalDateKey(ms);
 }
 
 function getDaysUntilDayOfMonth(dayStr: string): number | null {

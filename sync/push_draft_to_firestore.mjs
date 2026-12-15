@@ -66,7 +66,9 @@ function toTimestampMs(val) {
 function toIsoDate(val) {
   const ms = toTimestampMs(val);
   if (!ms) return '';
-  return new Date(ms).toISOString().slice(0, 10);
+  // Format in Asia/Taipei (UTC+8) so dates match Taiwan calendar dates consistently
+  const tpe = new Date(ms + 8 * 60 * 60 * 1000);
+  return tpe.toISOString().slice(0, 10);
 }
 
 const SYMBOL_ALIASES = {
@@ -205,7 +207,7 @@ async function main() {
   if (!uid) {
     throw lastErr || new Error('Firebase sign-in failed');
   }
-  console.log(`Signed in to Firebase (uid=${uid.slice(0, 8)}...)`);
+  console.log('Signed in to Firebase successfully');
 
   const draft = JSON.parse(fs.readFileSync(draftPath, 'utf8'));
   const draftItems = draft.items || {};
@@ -224,7 +226,7 @@ async function main() {
 
   if (allDocs.length > 0) {
     const maxTs = Math.max(...allDocs.map((it) => toTimestampMs(it.updatedAt)));
-    const latestDateStr = new Date(maxTs).toISOString().slice(0, 10);
+    const latestDateStr = toIsoDate(maxTs);
 
     const syncedByKey = new Map();
     for (const [k] of Object.entries(draftItems)) {
@@ -350,8 +352,10 @@ async function main() {
   };
 
   if (shouldCommit) {
-    const commitDateStr = commitDateOverride || draft.targetDate || new Date().toISOString().slice(0, 10);
-    const timestamp = new Date(commitDateStr);
+    const commitDateStr = commitDateOverride || draft.targetDate || toIsoDate(Date.now());
+    const timestamp = /^\d{4}-\d{2}-\d{2}$/.test(commitDateStr)
+      ? new Date(`${commitDateStr}T04:00:00Z`)
+      : new Date(commitDateStr);
 
     // Clean any pre-existing documents for this exact commit date so re-running never duplicates
     const existingSameDay = allDocs.filter((d) => toIsoDate(d.updatedAt) === commitDateStr);

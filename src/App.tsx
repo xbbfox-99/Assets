@@ -8,8 +8,6 @@ import { AuthProvider, useAuth } from './lib/AuthContext';
 import { useData } from './lib/useData';
 import { Layout } from './components/Layout';
 import { Dashboard } from './components/Dashboard';
-import { EntryList } from './components/EntryList';
-import { AddEntry } from './components/AddEntry';
 import { BatchEntry } from './components/BatchEntry';
 import { AssetAnalysis } from './components/AssetAnalysis';
 import { Login } from './components/Login';
@@ -22,6 +20,7 @@ import { doc, deleteDoc } from 'firebase/firestore';
 import { BatchHistoryList } from './components/BatchHistoryList';
 import { Asset, Liability, Investment } from './types';
 import { useToast } from './lib/ToastContext';
+import { getLocalDateKey } from './lib/dateUtils';
 
 import { seedDemoData } from './lib/seed';
 
@@ -68,14 +67,10 @@ function AppContent() {
   const latestSnapshotItems = useMemo(() => {
     const all = [...assets, ...liabilities, ...investments];
     if (all.length === 0) return [];
-    const getDateKey = (it: any) => {
-      const d = it.updatedAt?.toDate ? it.updatedAt.toDate() : new Date(it.updatedAt);
-      return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
-    };
-    const dates = all.map(getDateKey).filter(Boolean).sort((a, b) => b.localeCompare(a));
+    const dates = all.map((it) => getLocalDateKey(it.updatedAt)).filter(Boolean).sort((a, b) => b.localeCompare(a));
     if (dates.length === 0) return [];
     const latestKey = dates[0];
-    return all.filter((it) => getDateKey(it) === latestKey);
+    return all.filter((it) => getLocalDateKey(it.updatedAt) === latestKey);
   }, [assets, liabilities, investments]);
 
   const handleExportCsv = () => {
@@ -88,8 +83,7 @@ function AppContent() {
     const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = all
       .map((item: any) => {
-        const d = item.updatedAt?.toDate ? item.updatedAt.toDate() : new Date(item.updatedAt);
-        const dateStr = Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+        const dateStr = getLocalDateKey(item.updatedAt);
         const typeLabel = item.type === 'investment' ? '投資' : item.type === 'liability' ? '負債' : '資產';
         const rate = Number(item.exchangeRate || 1);
         const twdVal =
@@ -120,7 +114,7 @@ function AppContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `WabiBalance_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `WabiBalance_${getLocalDateKey(new Date())}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success('已匯出 CSV 備份', `共匯出 ${all.length} 筆歷史紀錄（可直接用 Excel 開啟）。`);
@@ -138,7 +132,7 @@ function AppContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `WabiBalance_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `WabiBalance_${getLocalDateKey(new Date())}.json`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success('已匯出 JSON 備份');
@@ -194,22 +188,20 @@ function AppContent() {
   const handleDeleteBatch = async (items: (Asset | Liability | Investment)[]) => {
     if (!items.length || !user || isDeleting) return;
 
-    // Use the first item's timestamp as the reference for the entire batch
-    const firstItem = items[0];
-    const timestamp = firstItem.updatedAt;
-    const targetTime = timestamp.toDate ? timestamp.toDate().getTime() : new Date(timestamp).getTime();
+    const targetDateKey = getLocalDateKey(items[0].updatedAt);
+    const explicitIds = new Set(items.map((it) => it.id));
 
     try {
       setIsDeleting(true);
-      
-      // Find ALL items in all three collections that match this exact timestamp
+
+      // Delete every item in that calendar-day batch (plus any explicitly passed IDs)
       const allBatchItemsToClean = [
         ...assets,
         ...liabilities,
-        ...investments
-      ].filter(item => {
-        const itemTs = item.updatedAt.toDate ? item.updatedAt.toDate().getTime() : new Date(item.updatedAt).getTime();
-        return Math.abs(itemTs - targetTime) < 10;
+        ...investments,
+      ].filter((item) => {
+        if (explicitIds.has(item.id)) return true;
+        return Boolean(targetDateKey) && getLocalDateKey(item.updatedAt) === targetDateKey;
       });
 
       const deletePromises = allBatchItemsToClean.map(item => {
